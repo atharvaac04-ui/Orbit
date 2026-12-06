@@ -52,6 +52,9 @@ final class VinylMotion {
     private var timer: Timer?
     private var last: CFTimeInterval = 0
     private var users = 0
+    private var lastTrackID = ""
+    private var lastPos: Double = 0
+    private var liftUntil: CFTimeInterval = 0
 
     var snapshot: VinylSnapshot { VinylSnapshot(arm: arm, groove: groove) }
 
@@ -80,6 +83,17 @@ final class VinylMotion {
         guard dt > 0 else { return }
         let player = Player.shared
         let playing = player.isPlaying
+        let pos = player.position
+        let id = player.track?.id ?? ""
+        if id != lastTrackID {
+            // New record: lift the arm while it's swapped.
+            if !lastTrackID.isEmpty { liftUntil = now + 1.4 }
+            lastTrackID = id
+        } else if pos < lastPos - 2.5 {
+            // Skipped back: the record whirls backwards for a moment, like a DJ rewind.
+            omega = -320
+        }
+        lastPos = pos
 
         // Motor spins up in under a second; on pause the platter coasts down on friction.
         let target = playing ? VinylMotion.rpm33 : 0
@@ -89,7 +103,7 @@ final class VinylMotion {
         if playing && abs(omega - target) < 0.05 { omega = target }
 
         // The arm cues down once the platter is near speed, and lifts back to its rest on pause.
-        let armTarget: Double = (playing && omega > VinylMotion.rpm33 * 0.55) ? 1 : 0
+        let armTarget: Double = (playing && omega > VinylMotion.rpm33 * 0.55 && now > liftUntil) ? 1 : 0
         arm += (armTarget - arm) * (1 - exp(-2.2 * dt))
         // The stylus tracks inward through the song; on a new track it glides back out.
         groove += (min(1, max(0, player.progress)) - groove) * (1 - exp(-2.5 * dt))
@@ -111,13 +125,14 @@ struct SplitMix64: RandomNumberGenerator {
 }
 
 enum VinylColor: Int, CaseIterable, Identifiable {
-    case amber = 0, black = 1, album = 2
+    case amber = 0, black = 1, album = 2, picture = 3
     var id: Int { rawValue }
     var name: String {
         switch self {
         case .amber: return "Amber gold"
         case .black: return "Classic black"
         case .album: return "Album colour"
+        case .picture: return "Picture disc"
         }
     }
 }
@@ -130,6 +145,9 @@ enum VinylArt {
 
     static func colors(_ tint: Int, _ accent: NSColor) -> [CGColor] {
         switch tint {
+        case VinylColor.picture.rawValue:
+            // Mostly see-through so the album art printed underneath shows, with darker edges.
+            return [CGColor(gray: 0, alpha: 0.18), CGColor(gray: 0, alpha: 0.12), CGColor(gray: 0, alpha: 0.38)]
         case VinylColor.black.rawValue:
             return [CGColor(red: 0.02, green: 0.02, blue: 0.025, alpha: 1),
                     CGColor(red: 0.055, green: 0.055, blue: 0.065, alpha: 1),
@@ -232,7 +250,7 @@ enum VinylArt {
 
     /// The full record: body + album-art label with the song printed on it. Call on `queue`.
     static func record(px: Int, discKey: String, colors: [CGColor], art: CGImage?,
-                       title: String, artist: String) -> CGImage? {
+                       title: String, artist: String, picture: Bool = false) -> CGImage? {
         guard let base = disc(px: px, key: discKey, colors: colors), let ctx = makeContext(px) else { return nil }
         let S = CGFloat(px)
         let R = S / 2
@@ -240,6 +258,17 @@ enum VinylArt {
         let lr = R * 0.34
         func ring(_ r: CGFloat) -> CGRect { CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2) }
 
+        // Picture disc: the album art printed across the whole record, grooves on top.
+        if picture, let art = art {
+            ctx.saveGState()
+            ctx.addEllipse(in: ring(R))
+            ctx.clip()
+            let aw = CGFloat(art.width), ah = CGFloat(art.height)
+            let scale = max(S / aw, S / ah)
+            ctx.interpolationQuality = .high
+            ctx.draw(art, in: CGRect(x: c.x - aw * scale / 2, y: c.y - ah * scale / 2, width: aw * scale, height: ah * scale))
+            ctx.restoreGState()
+        }
         ctx.draw(base, in: CGRect(x: 0, y: 0, width: S, height: S))
 
         ctx.saveGState()
@@ -262,16 +291,52 @@ enum VinylArt {
         ctx.strokeEllipse(in: ring(lr * 0.86))
 
         ctx.setShadow(offset: .zero, blur: lr * 0.035, color: CGColor(gray: 0, alpha: 0.85))
-        drawText(ctx, title.uppercased(), size: lr * 0.116, weight: .heavy,
-                 centerX: c.x, baselineY: c.y - lr * 0.55, maxWidth: lr * 1.15, alpha: 1)
+        // Title printed in a curve around the top of the label, artist straight underneath the hole.
+        drawArc(ctx, title.uppercased(), center: c, radius: lr * 0.74, size: lr * 0.11, alpha: 1)
         drawText(ctx, artist.uppercased(), size: lr * 0.08, weight: .semibold,
-                 centerX: c.x, baselineY: c.y - lr * 0.69, maxWidth: lr * 1.0, alpha: 0.85)
+                 centerX: c.x, baselineY: c.y - lr * 0.62, maxWidth: lr * 1.0, alpha: 0.85)
         ctx.restoreGState()
 
         // Centre hole
         ctx.setFillColor(CGColor(gray: 0, alpha: 0.85))
         ctx.fillEllipse(in: ring(R * 0.03))
         return ctx.makeImage()
+    }
+
+    /// Letters laid along the top arc of a circle, reading left to right.
+    private static func drawArc(_ ctx: CGContext, _ s: String, center c: CGPoint, radius r: CGFloat,
+                                size: CGFloat, alpha: CGFloat) {
+        guard !s.isEmpty, r > 0 else { return }
+        var fontSize = size
+        var glyphs: [(CTLine, CGFloat)] = []
+        var total: CGFloat = 0
+        repeat {
+            let font = NSFont.systemFont(ofSize: fontSize, weight: .heavy)
+            let attrs: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: alpha),
+                NSAttributedString.Key(kCTKernAttributeName as String): fontSize * 0.08,
+            ]
+            glyphs = s.map { ch -> (CTLine, CGFloat) in
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: String(ch), attributes: attrs))
+                return (line, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+            }
+            total = glyphs.reduce(0) { $0 + $1.1 }
+            fontSize *= 0.9
+        } while total / r > CGFloat.pi * 0.85 && fontSize > size * 0.4
+        let start = CGFloat.pi / 2 + total / r / 2
+        var acc: CGFloat = 0
+        for (line, w) in glyphs {
+            let theta = start - (acc + w / 2) / r
+            ctx.saveGState()
+            ctx.translateBy(x: c.x + cos(theta) * r, y: c.y + sin(theta) * r)
+            ctx.rotate(by: theta - CGFloat.pi / 2)
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: -w / 2, y: 0)
+            CTLineDraw(line, ctx)
+            ctx.restoreGState()
+            acc += w
+        }
     }
 
     private static func drawText(_ ctx: CGContext, _ s: String, size: CGFloat, weight: NSFont.Weight,
@@ -302,6 +367,11 @@ final class RecordNSView: NSView {
     static let eccentric: CGFloat = 0.0009       // records are never perfectly centred
 
     private let record = CALayer()
+    /// Holds the record so it can slide out/in on a track change (the record itself is busy spinning).
+    private let slider = CALayer()
+    private var hasContent = false
+    /// How far (in points) the record slides off-screen when the song changes.
+    var slideDX: CGFloat = 0
     private var speedTimer: Timer?
     private var currentSpeed: Float = 0
     private var registered = false
@@ -317,7 +387,8 @@ final class RecordNSView: NSView {
         record.contentsGravity = .resizeAspect
         record.anchorPoint = CGPoint(x: 0.5 + RecordNSView.eccentric, y: 0.5)
         record.speed = 0
-        layer?.addSublayer(record)
+        slider.addSublayer(record)
+        layer?.addSublayer(slider)
         addSpin()
     }
 
@@ -340,6 +411,7 @@ final class RecordNSView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        slider.frame = bounds
         record.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
         record.position = CGPoint(x: bounds.midX + RecordNSView.eccentric * diameter, y: bounds.midY)
         CATransaction.commit()
@@ -388,24 +460,62 @@ final class RecordNSView: NSView {
             let img = make()
             DispatchQueue.main.async {
                 guard let self = self, self.contentKey == key, let img = img else { return }
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                self.record.contents = img
-                CATransaction.commit()
+                self.show(img)
             }
         }
+    }
+}
+
+extension RecordNSView {
+    /// New song: slide the old record off the edge, swap it, slide the new one back in.
+    fileprivate func show(_ img: CGImage) {
+        guard hasContent, slideDX != 0 else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            record.contents = img
+            CATransaction.commit()
+            hasContent = true
+            return
+        }
+        let distance = slideDX
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self = self else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.record.contents = img
+            self.slider.removeAnimation(forKey: "slideOut")
+            let back = CABasicAnimation(keyPath: "transform.translation.x")
+            back.fromValue = distance
+            back.toValue = 0
+            back.duration = 0.6
+            back.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            self.slider.add(back, forKey: "slideIn")
+            CATransaction.commit()
+        }
+        let out = CABasicAnimation(keyPath: "transform.translation.x")
+        out.fromValue = 0
+        out.toValue = distance
+        out.duration = 0.45
+        out.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        out.fillMode = .forwards
+        out.isRemovedOnCompletion = false
+        slider.add(out, forKey: "slideOut")
+        CATransaction.commit()
     }
 }
 
 struct SpinningRecord: NSViewRepresentable {
     let diameter: CGFloat
     let key: String
+    var slideDX: CGFloat = 0
     let make: () -> CGImage?
 
     func makeNSView(context: Context) -> RecordNSView { RecordNSView(frame: .zero) }
 
     func updateNSView(_ view: RecordNSView, context: Context) {
         view.diameter = diameter
+        view.slideDX = slideDX
         view.setContent(key: key, make: make)
     }
 }
@@ -666,8 +776,11 @@ struct VinylDeck: View {
         let artKey = player.artwork.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
         let discKey = "\(px)-\(tint)-\(colorKey)"
         let key = "\(discKey)-\(player.track?.id ?? "")-\(artKey)"
-        return SpinningRecord(diameter: geo.R * 2, key: key) {
-            VinylArt.record(px: px, discKey: discKey, colors: colors, art: art, title: title, artist: artist)
+        let picture = tint == VinylColor.picture.rawValue
+        // Slide toward the screen edge the record sits on (left edge → slide left).
+        return SpinningRecord(diameter: geo.R * 2, key: key, slideDX: -geo.sx * geo.R * 1.25) {
+            VinylArt.record(px: px, discKey: discKey, colors: colors, art: art, title: title, artist: artist,
+                            picture: picture)
         }
     }
 }
@@ -683,10 +796,7 @@ struct DeckWidget: View {
     }
 
     /// Keep the top edge of the glow just under the menu bar on the desktop.
-    static var menuBarHeight: CGFloat {
-        guard let s = NSScreen.main else { return 0 }
-        return max(0, s.frame.maxY - s.visibleFrame.maxY)
-    }
+    static var menuBarHeight: CGFloat { Displays.menuBarHeight }
 }
 
 struct StageView: View {
@@ -701,8 +811,12 @@ struct StageView: View {
                 VinylDeck(size: size)
             } else if settings.style == .constellation {
                 ConstellationView(size: size)
+            } else if settings.style == .messages {
+                MessagesView(size: size)
+            } else if settings.style == .ascii {
+                AsciiArtView(size: size, topInset: topInset)
             }
-            if settings.edgeGlow {
+            if settings.edgeGlow && settings.style != .ascii {
                 EdgeGlow(size: size, topInset: topInset)
             }
         }

@@ -1,4 +1,6 @@
-# Orbit — a desktop music visualizer for Mac + Spotify
+# Orbit v2 — a desktop music visualizer for Mac + Spotify
+
+> **What's new in v2:** ASCII Art and Messages visualizers, a glow that travels around the screen edges, Constellation and Vinyl Deck improvements, a display picker for external monitors, much better lyrics (smarter matching, your own .lrc files, per-song sync, fast/rap songs), ambient mode, and Keep Screen On While Music Plays.
 
 A Weyv-style "living wallpaper" for macOS. While Spotify plays, your desktop shows:
 
@@ -8,6 +10,9 @@ A Weyv-style "living wallpaper" for macOS. While Spotify plays, your desktop sho
 - **Desktop clock** in the top-right corner.
 - **Vinyl Deck** style. A large amber record sits on the edge of the screen, half on and half off. The song's cover is printed on the label. The record spins at 33⅓ rpm with real inertia: it spins up when you press play and coasts down when you pause. The tonearm drops onto the record, moves inward as the song plays, and lifts back to its rest when you pause.
 - **Constellation** style. Lyrics land one word at a time, in time with the song, as gold stars joined into a constellation. A red comet star marks the current word, and each new verse chunk starts a fresh star map.
+- **Messages** style. The song plays out as an iMessage-style chat: lyric lines arrive as bubbles that type in word by word, with a "typing…" bubble in the pauses, the song as a shared card, and read receipts. Choose classic iMessage colours or colours from the album.
+- **ASCII Art** style. The album cover redrawn as live text art across the whole screen, in the cover's own colours. Strokes follow the cover's shapes, a ring of light pulses out from the brightest spot on every beat, and the background wiggles and ripples with the bass. On a song change, the old cover scrambles away and the new one decodes in. No lyrics.
+- **Keep screen on.** Menu bar → Keep Screen On While Music Plays. Your Mac won't dim, start the screen saver or auto-lock while Spotify plays.
 - **Screen edge glow.** Streaks of light in the album's colour travel around the edges of the screen, faster with the bass. Turn it on or off from ◉ → Screen Edge Glow.
 - **Full-screen mode** (⌃⌥F). Shows just your wallpaper and Orbit, with desktop icons, the Dock, the menu bar and windows all hidden. Press B to switch to a blurred-cover background.
 - **Ambient mode.** If you step away while music plays, Orbit goes full screen like a screen saver. Any key, click or mouse movement brings you back.
@@ -47,6 +52,16 @@ Requirements: macOS 13 Ventura or later, and the Spotify desktop app. Spotify Fr
 | Start with your Mac | Settings → General → *Open Orbit at login* |
 
 Lyrics come from [LRCLIB](https://lrclib.net), a free community database. Songs without synced lyrics show their title instead.
+
+## Lyrics tips
+
+- **Out of sync for one song?** Press ⌃⌥[ (earlier) or ⌃⌥] (later). Orbit remembers it for that song.
+- **Missing or wrong lyrics?** Put a `.lrc` file named `Artist - Title.lrc` in `~/Music/Orbit Lyrics`, then Settings → Lyrics → **Search again**. Your files always win.
+- **No lyrics at all?** Constellation drops a star on each beat, and Messages and the ring styles still react to the music.
+
+## More than one display
+
+Settings → **Display**, or ◉ → **Show On Display**, or press ⌃⌥D. If that monitor is unplugged, Orbit moves to your MacBook and comes back when you reconnect.
 
 ## Optional: the "Up Next" queue
 

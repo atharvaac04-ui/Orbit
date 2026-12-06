@@ -18,6 +18,11 @@ let package = Package(
                 .linkedFramework("Network"),
                 .linkedFramework("CryptoKit"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("Metal"),
+                .linkedFramework("MetalKit"),
+                .linkedFramework("Vision"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("CoreText"),
             ]
         )
     ]

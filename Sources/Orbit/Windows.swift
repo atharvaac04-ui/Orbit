@@ -56,8 +56,7 @@ final class WidgetPanel: NSPanel {
     }
 
     func restoreOrigin(default fallback: (NSSize, NSRect) -> NSPoint) {
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let vf = Displays.target.visibleFrame
         let size = frame.size
         if let s = UserDefaults.standard.string(forKey: "origin.\(key)") {
             let p = NSPointFromString(s)
@@ -81,6 +80,9 @@ final class WidgetManager {
     private(set) var deck: WidgetPanel!
     private var cancellables = Set<AnyCancellable>()
     private(set) var hidden = false
+    /// Screen asleep or Mac locked: hide the animated windows so nothing renders in the background.
+    private var resting = false
+    private var placedOnScreen = 0
 
     private init() {}
 
@@ -111,11 +113,32 @@ final class WidgetManager {
         return p
     }
 
-    /// The deck covers the whole main display so the record can sit on its edge.
+    /// The stage window covers the whole chosen display (vinyl, constellation, messages, edge glow).
     private func fitDeck(_ p: WidgetPanel) {
-        let frame = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = Displays.target.frame
         p.setFrame(frame, display: true)
         p.contentView?.frame = NSRect(origin: .zero, size: frame.size)
+    }
+
+    /// Moves every widget to the chosen display, keeping their relative spots.
+    func moveToTargetDisplay() {
+        let target = Displays.target
+        let tf = target.visibleFrame
+        for p in [hero, card, clock].compactMap({ $0 }) {
+            let mid = NSPoint(x: p.frame.midX, y: p.frame.midY)
+            let from = NSScreen.screens.first(where: { $0.frame.contains(mid) }) ?? target
+            if Displays.id(of: from) == Displays.id(of: target) { continue }
+            let ff = from.visibleFrame
+            let fx = (p.frame.minX - ff.minX) / max(1, ff.width - p.frame.width)
+            let fy = (p.frame.minY - ff.minY) / max(1, ff.height - p.frame.height)
+            let x = tf.minX + max(0, min(1, fx)) * max(0, tf.width - p.frame.width)
+            let y = tf.minY + max(0, min(1, fy)) * max(0, tf.height - p.frame.height)
+            p.setFrameOrigin(NSPoint(x: x, y: y))
+            p.saveOrigin()
+        }
+        if let d = deck { fitDeck(d) }
+        placedOnScreen = Displays.id(of: target)
+        avoidDisc()
     }
 
     func setUp() {
@@ -157,11 +180,38 @@ final class WidgetManager {
             .store(in: &cancellables)
 
         refreshVisibility()
+        placedOnScreen = Displays.id(of: Displays.target)
 
-        // Re-place widgets if displays change (e.g. unplugging a monitor).
+        // Choosing another display in Settings / ⌃⌥D.
+        settings.$displayID.dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.moveToTargetDisplay() } }
+            .store(in: &cancellables)
+
+        // Pause rendering while the screens sleep or the Mac is locked.
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.setResting(true)
+        }
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.setResting(false)
+        }
+        let dn = DistributedNotificationCenter.default()
+        dn.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            self?.setResting(true)
+        }
+        dn.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            self?.setResting(false)
+        }
+
+        // Re-place widgets if displays change (e.g. unplugging a monitor, or plugging it back in).
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
+            if Displays.id(of: Displays.target) != self.placedOnScreen {
+                self.moveToTargetDisplay()
+                return
+            }
             if let d = self.deck { self.fitDeck(d) }
             for p in [self.hero, self.card, self.clock] {
                 guard let p = p else { continue }
@@ -178,10 +228,17 @@ final class WidgetManager {
     func refreshVisibility() {
         let s = Settings.shared
         let stageStyle = s.style.isFullScreenStyle
-        show(deck, !hidden && (stageStyle || s.edgeGlow))   // ordered first so the cards stay on top of it
-        show(hero, !hidden && !stageStyle)
-        show(card, !hidden && s.showQueue)
-        show(clock, !hidden && s.showClock)
+        let on = !hidden && !resting
+        show(deck, on && (stageStyle || s.edgeGlow))   // ordered first so the cards stay on top of it
+        show(hero, on && !stageStyle)
+        show(card, on && s.showQueue)
+        show(clock, on && s.showClock)
+    }
+
+    private func setResting(_ r: Bool) {
+        guard r != resting else { return }
+        resting = r
+        refreshVisibility()
     }
 
     private func show(_ p: WidgetPanel?, _ visible: Bool) {
@@ -287,7 +344,7 @@ final class FullscreenController {
         isAmbient = ambient
         moveAccum = 0
         previousApp = NSWorkspace.shared.frontmostApplication
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
+        let screen: NSScreen? = Displays.target
         guard let frame = screen?.frame else { return }
         let w = FullscreenWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         w.level = .screenSaver
@@ -321,7 +378,14 @@ final class FullscreenController {
             case 123: Player.shared.previous()                      // ←
             case 124: Player.shared.next()                          // →
             case 9: Settings.shared.style = Settings.shared.style.next   // V
-            case 8: Settings.shared.useAlbumColors.toggle()         // C
+            case 8:                                                 // C: colours
+                if Settings.shared.style == .messages {
+                    Settings.shared.chatScheme = Settings.shared.chatScheme == 0 ? 1 : 0
+                } else if Settings.shared.style == .ascii {
+                    break                                           // ASCII Art always uses the cover's own colours
+                } else {
+                    Settings.shared.useAlbumColors.toggle()
+                }
             case 37: Settings.shared.showLyrics.toggle()            // L
             case 11: Settings.shared.fullscreenWallpaper.toggle()   // B: wallpaper / blurred cover
             default: return e
@@ -436,6 +500,10 @@ struct FullscreenView: View {
                     VinylDeck(size: geo.size)
                 } else if settings.style == .constellation {
                     ConstellationView(size: geo.size)
+                } else if settings.style == .messages {
+                    MessagesView(size: geo.size)
+                } else if settings.style == .ascii {
+                    AsciiArtView(size: geo.size, topInset: 0)
                 } else {
                     HStack(spacing: 50 * s) {
                         if settings.showLyrics {
@@ -445,7 +513,7 @@ struct FullscreenView: View {
                     }
                 }
 
-                if settings.edgeGlow {
+                if settings.edgeGlow && settings.style != .ascii {
                     EdgeGlow(size: geo.size, topInset: 0)
                 }
 
@@ -461,6 +529,7 @@ struct FullscreenView: View {
                         }
                         if !(settings.style == .vinyl && settings.vinylEdge == 0) { Spacer() }
                     }
+                    .opacity(settings.style == .ascii ? 0 : 1)   // ASCII Art has its own corner labels
                     Spacer()
                     controls(s)
                         .opacity(state.controlsVisible ? 1 : 0)

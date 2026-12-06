@@ -81,6 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         viz.submenu = sub
         menu.addItem(viz)
 
+        if s.style == .messages {
+            let scheme = item(s.chatScheme == 0 ? "Messages: Use Album Colours" : "Messages: Use iMessage Colours",
+                              #selector(toggleChatScheme))
+            menu.addItem(scheme)
+        }
         if s.style == .vinyl {
             let side = item(s.vinylEdge == 0 ? "Move Record to Right Edge" : "Move Record to Left Edge", #selector(flipVinyl))
             menu.addItem(side)
@@ -88,12 +93,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             glow.state = s.vinylGlow ? .on : .off
             menu.addItem(glow)
         }
-        let edge = item("Screen Edge Glow", #selector(toggleEdgeGlow))
-        edge.state = s.edgeGlow ? .on : .off
-        menu.addItem(edge)
+        // Display picker (only when more than one screen is connected)
+        if NSScreen.screens.count > 1 {
+            let disp = NSMenuItem(title: "Show On Display", action: nil, keyEquivalent: "")
+            let dsub = NSMenu()
+            let mainItem = item("Main Display", #selector(pickDisplay(_:)))
+            mainItem.tag = 0
+            mainItem.state = s.displayID == 0 ? .on : .off
+            dsub.addItem(mainItem)
+            for screen in NSScreen.screens {
+                let i = item(Displays.name(of: screen), #selector(pickDisplay(_:)))
+                i.tag = Displays.id(of: screen)
+                i.state = s.displayID == i.tag ? .on : .off
+                dsub.addItem(i)
+            }
+            disp.submenu = dsub
+            menu.addItem(disp)
+        }
+        if s.style != .ascii {
+            let edge = item("Screen Edge Glow", #selector(toggleEdgeGlow))
+            edge.state = s.edgeGlow ? .on : .off
+            menu.addItem(edge)
+        }
         let amb = item("Ambient Mode (full screen when idle)", #selector(toggleAmbient))
         amb.state = s.ambientMode ? .on : .off
         menu.addItem(amb)
+        let awake = item("Keep Screen On While Music Plays", #selector(toggleKeepAwake))
+        awake.state = s.keepAwake ? .on : .off
+        menu.addItem(awake)
 
         let lyr = item("Show Lyrics", #selector(toggleLyrics)); lyr.state = s.showLyrics ? .on : .off
         let card = item("Show Now-Playing Card", #selector(toggleCard)); card.state = s.showQueue ? .on : .off
@@ -130,6 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleAmbient() { Settings.shared.ambientMode.toggle() }
     @objc func toggleVinylGlow() { Settings.shared.vinylGlow.toggle() }
     @objc func toggleEdgeGlow() { Settings.shared.edgeGlow.toggle() }
+    @objc func toggleKeepAwake() { Settings.shared.keepAwake.toggle() }
+    @objc func toggleChatScheme() { Settings.shared.chatScheme = Settings.shared.chatScheme == 0 ? 1 : 0 }
+    @objc func pickDisplay(_ sender: NSMenuItem) { Settings.shared.displayID = sender.tag }
     @objc func flipVinyl() { Settings.shared.vinylEdge = Settings.shared.vinylEdge == 0 ? 1 : 0 }
     @objc func pickStyle(_ sender: NSMenuItem) {
         Settings.shared.style = VisualizerStyle(rawValue: sender.tag) ?? .sunburst
@@ -170,6 +200,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeys.register(kVK_ANSI_P) { Player.shared.playPause() }
         HotKeys.register(kVK_RightArrow) { Player.shared.next() }
         HotKeys.register(kVK_LeftArrow) { Player.shared.previous() }
+        HotKeys.register(kVK_ANSI_D) { Displays.cycle() }
+        HotKeys.register(kVK_ANSI_LeftBracket) { Lyrics.shared.nudge(-0.25) }
+        HotKeys.register(kVK_ANSI_RightBracket) { Lyrics.shared.nudge(0.25) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

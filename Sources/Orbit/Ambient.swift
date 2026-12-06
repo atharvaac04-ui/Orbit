@@ -10,13 +10,34 @@ final class Ambient {
     private var timer: Timer?
     private var assertionID: IOPMAssertionID = 0
     private var holdingAwake = false
+    private var activityID: IOPMAssertionID = 0
+    private var lastActivity: Date = .distantPast
+    private var lastPlaying: Date = .distantPast
     private var notPlayingSince: Date?
+    private var screenLocked = false
+    private var screensAsleep = false
 
     func start() {
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
         t.tolerance = 0.5
         RunLoop.main.add(t, forMode: .common)
         timer = t
+
+        // Never fight a lock or sleep the user asked for.
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            self?.screenLocked = true
+        }
+        dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            self?.screenLocked = false
+        }
+        let wnc = NSWorkspace.shared.notificationCenter
+        wnc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.screensAsleep = true
+        }
+        wnc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.screensAsleep = false
+        }
     }
 
     /// Seconds since the last keyboard/mouse/trackpad input anywhere on the Mac.
@@ -30,8 +51,18 @@ final class Ambient {
         let player = Player.shared
         let fs = FullscreenController.shared
 
-        // While the ambient view is up and music plays, optionally keep the display on.
-        setKeepAwake(settings.keepAwake && fs.isOpen && fs.isAmbient && player.isPlaying)
+        // Keep the screen on whenever music plays (not just in ambient mode), with a
+        // one-minute grace after pausing so skipping or a short pause doesn't let it dim.
+        if player.isPlaying { lastPlaying = Date() }
+        let wantAwake = settings.keepAwake && !screenLocked && !screensAsleep
+            && (player.isPlaying || Date().timeIntervalSince(lastPlaying) < 60)
+        setKeepAwake(wantAwake)
+        // The display assertion alone doesn't always stop the screen saver / auto-lock,
+        // so also tell macOS the user is active. Skipped while ambient mode is still
+        // waiting for you to go idle, so it can still kick in.
+        if wantAwake && (!settings.ambientMode || fs.isOpen) {
+            declareActivity()
+        }
 
         if fs.isOpen && fs.isAmbient {
             // Music stopped for a while → step aside so the Mac can sleep and lock as usual.
@@ -65,6 +96,14 @@ final class Ambient {
             _ = IOPMAssertionRelease(assertionID)
             holdingAwake = false
         }
+    }
+
+    private func declareActivity() {
+        guard Date().timeIntervalSince(lastActivity) > 25 else { return }
+        lastActivity = Date()
+        // 0 = kIOPMUserActiveLocal (spelled numerically so it builds with every SDK).
+        let local = unsafeBitCast(UInt32(0), to: IOPMUserActiveType.self)
+        _ = IOPMAssertionDeclareUserActivity("Orbit is showing your music" as CFString, local, &activityID)
     }
 
     func stop() { setKeepAwake(false) }

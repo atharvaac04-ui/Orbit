@@ -9,6 +9,8 @@ enum VisualizerStyle: Int, CaseIterable, Identifiable {
     case blocks = 3
     case vinyl = 4
     case constellation = 5
+    case messages = 6
+    case ascii = 7
 
     var id: Int { rawValue }
     var name: String {
@@ -19,10 +21,12 @@ enum VisualizerStyle: Int, CaseIterable, Identifiable {
         case .blocks: return "Pixel Blocks"
         case .vinyl: return "Vinyl Deck"
         case .constellation: return "Constellation"
+        case .messages: return "Messages"
+        case .ascii: return "ASCII Art"
         }
     }
     /// Styles drawn across the whole screen (in the desktop "stage" window) instead of the hero widget.
-    var isFullScreenStyle: Bool { self == .vinyl || self == .constellation }
+    var isFullScreenStyle: Bool { self == .vinyl || self == .constellation || self == .messages || self == .ascii }
 
     var next: VisualizerStyle {
         VisualizerStyle(rawValue: (rawValue + 1) % VisualizerStyle.allCases.count) ?? .sunburst
@@ -60,6 +64,11 @@ final class Settings: ObservableObject {
     @Published var ambientMinutes: Double { didSet { d.set(ambientMinutes, forKey: "ambientMinutes") } }
     @Published var keepAwake: Bool { didSet { d.set(keepAwake, forKey: "keepAwake") } }
     @Published var fullscreenWallpaper: Bool { didSet { d.set(fullscreenWallpaper, forKey: "fullscreenWallpaper") } }
+    @Published var karaoke: Bool { didSet { d.set(karaoke, forKey: "karaoke") } }
+    /// Messages colours: 0 = classic iMessage, 1 = from the album cover.
+    @Published var chatScheme: Int { didSet { d.set(chatScheme, forKey: "chatScheme") } }
+    /// Display Orbit lives on (CGDirectDisplayID); 0 = the main display.
+    @Published var displayID: Int { didSet { d.set(displayID, forKey: "displayID") } }
 
     private init() {
         let d = UserDefaults.standard   // local copy: `self` isn't usable until every property is set
@@ -70,6 +79,7 @@ final class Settings: ObservableObject {
             "customColorHex": "#F2E6C9", "backdrop": 0.0, "spinCover": false, "spotifyClientID": "",
             "vinylEdge": 0, "vinylScale": 1.0, "vinylOffsetY": 0.0, "vinylColor": 0, "vinylGlow": false, "edgeGlow": true,
             "ambientMode": false, "ambientMinutes": 2.0, "keepAwake": false, "fullscreenWallpaper": true,
+            "karaoke": false, "chatScheme": 0, "displayID": 0,
         ])
         style = VisualizerStyle(rawValue: d.integer(forKey: "style")) ?? .sunburst
         showLyrics = d.bool(forKey: "showLyrics")
@@ -97,6 +107,9 @@ final class Settings: ObservableObject {
         ambientMinutes = d.double(forKey: "ambientMinutes")
         keepAwake = d.bool(forKey: "keepAwake")
         fullscreenWallpaper = d.bool(forKey: "fullscreenWallpaper")
+        karaoke = d.bool(forKey: "karaoke")
+        chatScheme = d.integer(forKey: "chatScheme")
+        displayID = d.integer(forKey: "displayID")
     }
 
     var customColor: NSColor {

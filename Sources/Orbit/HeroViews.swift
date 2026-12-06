@@ -10,6 +10,16 @@ enum Visualizer {
         let s = size.width / 400
         let glow = Color(nsColor: palette.glow)
         let bar = Color(nsColor: palette.bar)
+        // Two-colour ramp around the ring: first album colour at the top, second at the bottom.
+        let bar2 = palette.bar.blended(withFraction: 0.6, of: palette.glow2) ?? palette.bar
+        let ramp: [Color] = (0..<8).map { k in
+            Color(nsColor: palette.bar.blended(withFraction: CGFloat(k) / 7, of: bar2) ?? palette.bar)
+        }
+        func tint(_ i: Int, _ n: Int) -> Color {
+            let half = n / 2
+            let k = i <= half ? i : n - i                 // mirrored like the bars
+            return ramp[min(7, k * 8 / (half + 1))]
+        }
 
         // Album-coloured glow that breathes with the bass.
         let glowR = R * (2.0 + bass * 0.55)
@@ -33,7 +43,7 @@ enum Visualizer {
         let r0 = R + 9 * s
 
         switch style {
-        case .sunburst, .vinyl, .constellation:
+        case .sunburst, .vinyl, .constellation, .messages, .ascii:
             let n = 150
             for i in 0..<n {
                 let a = Double(i) / Double(n) * .pi * 2 - .pi / 2
@@ -42,7 +52,7 @@ enum Visualizer {
                 var p = Path()
                 p.move(to: point(a, r0))
                 p.addLine(to: point(a, r0 + len))
-                gc.stroke(p, with: .color(bar.opacity(0.5 + 0.5 * Double(min(1, v)))),
+                gc.stroke(p, with: .color(tint(i, n).opacity(0.5 + 0.5 * Double(min(1, v)))),
                           style: StrokeStyle(lineWidth: 2.3 * s, lineCap: .round))
             }
 
@@ -81,7 +91,7 @@ enum Visualizer {
                     let dr = (2.4 - 1.4 * f) * s
                     let p = point(a, r)
                     gc.fill(Path(ellipseIn: CGRect(x: p.x - dr, y: p.y - dr, width: dr * 2, height: dr * 2)),
-                            with: .color(bar.opacity(Double(1 - f * 0.75))))
+                            with: .color(tint(i, n).opacity(Double(1 - f * 0.75))))
                 }
             }
 
@@ -98,7 +108,7 @@ enum Visualizer {
                     p.move(to: point(a, rr))
                     p.addLine(to: point(a, rr + block))
                     let top = j == k - 1
-                    gc.stroke(p, with: .color((top ? glow : bar).opacity(top ? 1 : 0.85 - Double(j) * 0.05)),
+                    gc.stroke(p, with: .color((top ? glow : tint(i, n)).opacity(top ? 1 : 0.85 - Double(j) * 0.05)),
                               style: StrokeStyle(lineWidth: 4.2 * s, lineCap: .butt))
                 }
             }
@@ -135,19 +145,26 @@ struct HeroRing: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: player.isPlaying ? nil : 1.0 / 24, paused: false)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
-            let bands = AudioEngine.shared.bands(time: t, playing: player.isPlaying)
-            let bass = CGFloat(AudioEngine.bass(bands))
+            let raw = AudioEngine.shared.bands(time: t, playing: player.isPlaying)
+            let bass = CGFloat(AudioEngine.bass(raw))
+            let _ = BeatDetector.shared.update(bass: Float(bass), t: t)
+            // Kicks punch the cover; when paused the ring breathes slowly instead of going flat.
+            let punch = CGFloat(exp(-BeatDetector.shared.sinceBeat(t) * 7)) * (player.isPlaying ? 1 : 0)
+            let bands: [Float] = player.isPlaying ? raw : raw.enumerated().map { i, v in
+                max(v, Float(0.07 + 0.05 * sin(t * 1.4 + Double(i) * 0.25)))
+            }
             let coverD = size * 0.44
             let pal = player.activePalette
+            let style = settings.style
             let spin = settings.spinCover ? Angle.degrees(player.position * 20) : .zero
             ZStack {
-                Canvas { gc, sz in
-                    Visualizer.draw(style: settings.style, bands: bands, bass: bass, palette: pal,
+                Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: true) { gc, sz in
+                    Visualizer.draw(style: style, bands: bands, bass: bass + punch * 0.25, palette: pal,
                                     in: gc, size: sz, coverRadius: coverD / 2, time: t)
                 }
                 CoverDisc(image: player.artwork, diameter: coverD)
                     .rotationEffect(spin)
-                    .scaleEffect(1 + bass * 0.035)
+                    .scaleEffect(1 + bass * 0.035 + punch * 0.045)
                     .shadow(color: Color(nsColor: pal.glow).opacity(0.55), radius: size * 0.06)
             }
             .frame(width: size, height: size)
@@ -241,20 +258,31 @@ struct KineticLine: View {
     let fontSize: CGFloat
     let alignment: HorizontalAlignment
     var instant = false
+    /// When each word is sung (seconds from the line start). Falls back to an even reveal.
+    var wordTimes: [Double]? = nil
+    /// Karaoke: tint the word being sung right now.
+    var highlight: Color? = nil
 
     var body: some View {
         let words = text.split(separator: " ").map(String.init)
         let reveal = min(duration * 0.55, Double(words.count) * 0.3)
-        FlowLayout(alignment: alignment, spacing: fontSize * 0.2, lineSpacing: -fontSize * 0.08) {
+        let times: [Double] = (wordTimes?.count == words.count) ? (wordTimes ?? [])
+            : words.indices.map { words.count <= 1 ? 0 : reveal * Double($0) / Double(words.count) }
+        // Faster words get quicker entrances so rap never lags behind.
+        let gaps: [Double] = times.indices.map { i in i + 1 < times.count ? times[i + 1] - times[i] : 0.4 }
+        var current = -1
+        for (i, st) in times.enumerated() where since >= st { current = i }
+        return FlowLayout(alignment: alignment, spacing: fontSize * 0.2, lineSpacing: -fontSize * 0.08) {
             ForEach(Array(words.enumerated()), id: \.offset) { idx, word in
-                let start = words.count <= 1 ? 0 : reveal * Double(idx) / Double(words.count)
-                let e: CGFloat = instant ? 1 : CGFloat(Kinetic.ease((since - start) / 0.32))
+                let dur = max(0.1, min(0.32, gaps[idx] * 0.9))
+                let e: CGFloat = instant ? 1 : CGFloat(Kinetic.ease((since - times[idx]) / dur))
                 let x: CGFloat = CGFloat(exit)
                 let minor = Kinetic.isMinor(word)
                 let size: CGFloat = minor ? fontSize * 0.5 : fontSize
+                let lit = highlight != nil && idx == current && !instant
                 Text(word.uppercased())
                     .font(.system(size: size, weight: .black).width(.condensed))
-                    .foregroundColor(.white.opacity(minor ? 0.86 : 1))
+                    .foregroundColor(lit ? (highlight ?? .white) : .white.opacity(minor ? 0.86 : 1))
                     .fixedSize()
                     .scaleEffect(1.38 - 0.38 * e + x * 0.08, anchor: .bottom)
                     .blur(radius: (1 - e) * 9 + x * 10)
@@ -263,6 +291,56 @@ struct KineticLine: View {
             }
         }
         .shadow(color: .black.opacity(0.45), radius: fontSize * 0.25, y: 2)
+    }
+}
+
+/// Lyric lines cut into readable chunks (long rap lines become several short ones), with word times.
+final class KineticChunks {
+    struct Chunk {
+        let time: Double
+        let words: [String]
+        let times: [Double]      // relative to `time`
+    }
+    static let shared = KineticChunks()
+    private var key = ""
+    private(set) var chunks: [Chunk] = []
+
+    func update(_ lines: [LyricLine]) {
+        let k = "\(lines.count)|\(lines.first?.time ?? -1)|\(lines.last?.time ?? -1)"
+        guard k != key else { return }
+        key = k
+        let timed = LyricTiming.words(for: lines)
+        var out: [Chunk] = []
+        var i = 0
+        for (li, line) in lines.enumerated() {
+            if line.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                out.append(Chunk(time: line.time, words: [], times: []))
+                continue
+            }
+            var ws: [TimedWord] = []
+            while i < timed.count && timed[i].line < li { i += 1 }
+            while i < timed.count && timed[i].line == li { ws.append(timed[i]); i += 1 }
+            guard !ws.isEmpty else { continue }
+            let parts = ws.count <= 9 ? 1 : Int((Double(ws.count) / 7).rounded(.up))
+            let per = Int((Double(ws.count) / Double(parts)).rounded(.up))
+            var start = 0
+            while start < ws.count {
+                let slice = Array(ws[start..<min(ws.count, start + per)])
+                let t0 = slice[0].time
+                out.append(Chunk(time: t0, words: slice.map(\.text), times: slice.map { $0.time - t0 }))
+                start += per
+            }
+        }
+        chunks = out
+    }
+
+    func index(at pos: Double) -> Int? {
+        var lo = 0, hi = chunks.count - 1, ans: Int? = nil
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if chunks[mid].time <= pos { ans = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        return ans
     }
 }
 
@@ -276,8 +354,9 @@ struct KineticLyrics: View {
     var alignment: HorizontalAlignment = .trailing
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 40, paused: !player.isPlaying && lyrics.status == .synced)) { _ in
-            content(player.position + settings.lyricsOffset)
+        KineticChunks.shared.update(lyrics.lines)
+        return TimelineView(.animation(minimumInterval: 1.0 / 40, paused: !player.isPlaying && lyrics.isTimed)) { _ in
+            content(LyricTiming.position)
                 .frame(width: width, height: height, alignment: Alignment(horizontal: alignment, vertical: .center))
         }
     }
@@ -285,22 +364,22 @@ struct KineticLyrics: View {
     @ViewBuilder
     private func content(_ pos: Double) -> some View {
         let frameAlign = Alignment(horizontal: alignment, vertical: .center)
-        if lyrics.status == .synced, let i = lyrics.index(at: pos) {
-            let lines = lyrics.lines
-            let line = lines[i]
-            let next = i + 1 < lines.count ? lines[i + 1].time : line.time + 6
-            let dur = min(max(next - line.time, 0.8), 9)
-            let since = pos - line.time
+        let chunks = KineticChunks.shared.chunks
+        let hl: Color? = settings.karaoke ? Color(nsColor: player.activePalette.accent) : nil
+        if lyrics.isTimed, let i = KineticChunks.shared.index(at: pos), i < chunks.count {
+            let chunk = chunks[i]
+            let next = i + 1 < chunks.count ? chunks[i + 1].time : chunk.time + 6
+            let dur = min(max(next - chunk.time, 0.6), 9)
+            let since = pos - chunk.time
             let exit = since > dur ? min(1, (since - dur) / 0.45) : 0
             ZStack(alignment: frameAlign) {
-                if i > 0, since < 0.4, !lines[i - 1].text.isEmpty {
-                    let prev = lines[i - 1]
-                    KineticLine(text: prev.text, since: 99, duration: 4, exit: min(1, since / 0.4),
-                                fontSize: fontSize, alignment: alignment)
+                if i > 0, since < 0.35, !chunks[i - 1].words.isEmpty {
+                    KineticLine(text: chunks[i - 1].words.joined(separator: " "), since: 99, duration: 4,
+                                exit: min(1, since / 0.35), fontSize: fontSize, alignment: alignment)
                 }
-                if !line.text.isEmpty {
-                    KineticLine(text: line.text, since: since, duration: dur, exit: exit,
-                                fontSize: fontSize, alignment: alignment)
+                if !chunk.words.isEmpty {
+                    KineticLine(text: chunk.words.joined(separator: " "), since: since, duration: dur, exit: exit,
+                                fontSize: fontSize, alignment: alignment, wordTimes: chunk.times, highlight: hl)
                 } else {
                     Text("♪").font(.system(size: fontSize * 0.6, weight: .bold))
                         .foregroundColor(.white.opacity(0.5 * (1 - exit)))
@@ -308,7 +387,7 @@ struct KineticLyrics: View {
             }
             .id(i)
         } else if let t = player.track {
-            // Before the first line / no synced lyrics: show the title in the same style.
+            // Before the first line / no lyrics: show the title in the same style.
             VStack(alignment: alignment, spacing: fontSize * 0.15) {
                 KineticLine(text: t.name, since: 99, duration: 4, exit: 0, fontSize: fontSize * 0.9,
                             alignment: alignment, instant: true)

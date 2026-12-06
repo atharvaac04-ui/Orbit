@@ -17,14 +17,18 @@ struct Palette: Equatable {
     var glow: NSColor        // saturated, used for the halo behind the cover
     var bar: NSColor         // light tint, used for visualizer bars
     var accent: NSColor
+    /// A second colour from the cover (different hue when there is one) for gradients.
+    var glow2: NSColor = NSColor(srgbRed: 0.55, green: 0.25, blue: 0.85, alpha: 1)
 
     static let fallback = Palette(
         glow: NSColor(srgbRed: 0.85, green: 0.35, blue: 0.15, alpha: 1),
         bar: NSColor(srgbRed: 0.96, green: 0.91, blue: 0.80, alpha: 1),
-        accent: NSColor(srgbRed: 0.95, green: 0.55, blue: 0.3, alpha: 1))
+        accent: NSColor(srgbRed: 0.95, green: 0.55, blue: 0.3, alpha: 1),
+        glow2: NSColor(srgbRed: 0.75, green: 0.2, blue: 0.45, alpha: 1))
 
     static func == (a: Palette, b: Palette) -> Bool {
         a.glow.hexString == b.glow.hexString && a.bar.hexString == b.bar.hexString
+            && a.glow2.hexString == b.glow2.hexString
     }
 
     static func extract(from image: NSImage) -> Palette {
@@ -80,7 +84,27 @@ struct Palette: Equatable {
         let glow = NSColor(hue: hue, saturation: min(1, sat * 1.15), brightness: max(0.7, bri), alpha: 1)
         let bar = NSColor(hue: hue, saturation: min(0.28, sat * 0.35), brightness: 0.97, alpha: 1)
         let accent = NSColor(hue: hue, saturation: min(0.85, sat), brightness: max(0.85, bri), alpha: 1)
-        return Palette(glow: glow, bar: bar, accent: accent)
+
+        // Second colour: the strongest hue at least two bins (60°) away from the first.
+        var second = -1
+        for i in 0..<bins {
+            let dist = min(abs(i - best), bins - abs(i - best))
+            if dist >= 2 && score[i] > score[best] * 0.12 && (second < 0 || score[i] > score[second]) { second = i }
+        }
+        var glow2: NSColor
+        if second >= 0 {
+            let c2 = NSColor(srgbRed: sumR[second] / score[second], green: sumG[second] / score[second],
+                             blue: sumB[second] / score[second], alpha: 1)
+            var h2: CGFloat = 0, s2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+            c2.getHue(&h2, saturation: &s2, brightness: &b2, alpha: &a2)
+            glow2 = NSColor(hue: h2, saturation: min(1, max(0.45, s2 * 1.15)), brightness: max(0.7, b2), alpha: 1)
+        } else {
+            // One-colour cover: drift the hue a little for a gentle two-tone gradient.
+            var h2 = hue + 0.09
+            if h2 > 1 { h2 -= 1 }
+            glow2 = NSColor(hue: h2, saturation: min(1, sat * 1.1 + 0.1), brightness: max(0.6, bri * 0.85), alpha: 1)
+        }
+        return Palette(glow: glow, bar: bar, accent: accent, glow2: glow2)
     }
 }
 
@@ -123,7 +147,8 @@ final class Player: ObservableObject {
     var activePalette: Palette {
         if Settings.shared.useAlbumColors { return palette }
         let c = Settings.shared.customColor
-        return Palette(glow: c, bar: c.blended(withFraction: 0.35, of: .white) ?? c, accent: c)
+        let c2 = c.blended(withFraction: 0.4, of: .black) ?? c
+        return Palette(glow: c, bar: c.blended(withFraction: 0.35, of: .white) ?? c, accent: c, glow2: c2)
     }
 
     private init() {}

@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Orbit">
+<meta name="theme-color" content="#000000">
+<meta name="description" content="A living, music-reactive display for whatever Spotify is playing.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<title>Orbit</title>
+<style>
+  :root { --sys: -apple-system, "SF Pro Text", system-ui, "Helvetica Neue", sans-serif; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden; font-family: var(--sys);
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; overscroll-behavior: none; touch-action: none; }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+  .hidden { display: none !important; }
+
+  /* ---------- Stage ---------- */
+  #stage { position: fixed; inset: 0; overflow: hidden; background: #000; }
+  .backdrop { position: absolute; left: 50%; top: 50%; width: 100vmax; height: 100vmax; margin: -50vmax 0 0 -50vmax;
+    background-size: cover; background-position: center; opacity: 0; transition: opacity 1.2s ease; will-change: transform, opacity; }
+  .backdrop.on { opacity: .8; }
+  #dim { position: absolute; inset: 0; background: rgba(0,0,0,.42); }
+  #viz { position: absolute; inset: 0; transition: opacity .9s ease; }
+  .viz-layer { position: absolute; inset: 0; }
+  .viz-layer.ascii { background: #000; }
+  .viz-canvas { position: absolute; left: 0; top: 0; }
+  .edge-glow { position: absolute; left: 0; top: 0; pointer-events: none; }
+
+  /* Kinetic lyrics */
+  .kinetic { position: absolute; pointer-events: none; }
+  .k-layer { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; }
+  .k-line { width: 100%; }
+  .k-word { display: inline-block; font-family: var(--sys); font-weight: 900; font-stretch: condensed; letter-spacing: -0.01em;
+    transform-origin: 50% 100%; will-change: transform, opacity, filter; line-height: 1; vertical-align: baseline; white-space: nowrap; }
+  .k-sub { font-weight: 600; color: rgba(255,255,255,.6); width: 100%; }
+
+  /* Messages */
+  .m-wrap { position: absolute; display: flex; flex-direction: column; justify-content: flex-end;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 35%); mask-image: linear-gradient(to bottom, transparent 0, #000 35%); }
+  .m-list { display: flex; flex-direction: column; justify-content: flex-end; }
+  .m-row { display: flex; flex-direction: column; }
+  .m-row.right { align-items: flex-end; } .m-row.left { align-items: flex-start; }
+  .m-hrow { display: flex; width: 100%; }
+  .m-row.right .m-hrow { justify-content: flex-end; } .m-row.left .m-hrow { justify-content: flex-start; }
+  .m-bwrap { position: relative; transition: transform 380ms cubic-bezier(.34,1.35,.64,1), opacity 260ms ease; }
+  .m-bwrap.m-enter { transform: scale(.55); opacity: 0; transition: none; }
+  .m-bubble { position: relative; overflow: hidden; font-family: var(--sys); text-align: left; }
+  .m-bubble.m-card { display: flex; align-items: center; }
+  .m-bubble.chip { font-weight: 600; }
+  .m-card-art { background: rgba(255,255,255,.1) center/cover; flex: none; }
+  .m-card-text { display: flex; flex-direction: column; min-width: 0; }
+  .m-card-title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .m-card-artist { font-weight: 500; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .m-card-album, .m-details { display: flex; align-items: center; font-weight: 500; opacity: .55; white-space: nowrap; overflow: hidden; }
+  .m-card-album span, .m-details span { overflow: hidden; text-overflow: ellipsis; }
+  .m-strip { background-size: cover; background-position: center; width: 100%; }
+  .m-inner { display: flex; flex-direction: column; }
+  .m-text { font-weight: 600; line-height: 1.22; overflow-wrap: anywhere; }
+  .m-tail { position: absolute; overflow: visible; }
+  .m-receipt { font-weight: 500; font-family: var(--sys); }
+  .m-typing { display: none; width: 100%; }
+  .m-typing.on { display: flex; }
+  .m-typing.right { justify-content: flex-end; } .m-typing.left { justify-content: flex-start; }
+  .m-typing-bubble { display: flex; align-items: center; border-radius: 999px; }
+  .m-dot { display: block; border-radius: 50%; }
+
+  /* ASCII HUD */
+  .ascii-hud { position: absolute; inset: 0; pointer-events: none; font-family: ui-monospace, Menlo, "SF Mono", monospace;
+    color: rgba(255,255,255,.85); text-shadow: 0 0 3px #000, 0 0 3px #000; }
+  .ascii-hud .tl { position: absolute; left: 1.8em; top: calc(env(safe-area-inset-top) + 1.4em); white-space: pre; }
+  .ascii-hud .tr { position: absolute; right: 5.2em; top: calc(env(safe-area-inset-top) + 1.4em); white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+  .ascii-hud .bl { position: absolute; left: 1.8em; bottom: 1.5em; white-space: pre; max-width: 32%; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ---------- Overlay UI ---------- */
+  #ui { position: absolute; inset: 0; pointer-events: none; }
+  #ui > * { pointer-events: auto; }
+  #title { position: absolute; top: calc(env(safe-area-inset-top) + 26px); max-width: 44%; pointer-events: none; text-shadow: 0 1px 12px rgba(0,0,0,.5); transition: opacity .4s; }
+  #title .n { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #title .a { font-weight: 500; opacity: .65; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #title.left { left: 40px; text-align: left; } #title.right { right: 96px; text-align: right; }
+  .glass { background: rgba(255,255,255,.12); -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
+    border: 1px solid rgba(255,255,255,.14); border-radius: 999px; display: grid; place-items: center; }
+  #more { position: absolute; top: calc(env(safe-area-inset-top) + 22px); right: 28px; width: 48px; height: 48px; transition: opacity .5s; }
+  #controls { position: absolute; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 30px); transform: translateX(-50%);
+    display: flex; align-items: center; gap: 22px; transition: opacity .6s ease; }
+  #controls .glass { width: 60px; height: 60px; }
+  #controls #play { width: 78px; height: 78px; }
+  .glass:active { transform: scale(.92); background: rgba(255,255,255,.22); }
+  .glass svg { width: 44%; height: 44%; fill: #fff; }
+  #play svg { width: 40%; height: 40%; }
+  .idle #controls, .idle #more { opacity: .28; }
+
+  #toast { position: absolute; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 132px); transform: translate(-50%, 10px); opacity: 0;
+    padding: 10px 18px; border-radius: 999px; font-weight: 600; font-size: 16px; pointer-events: none; transition: opacity .3s, transform .3s;
+    display: flex; flex-direction: column; align-items: center; gap: 6px; white-space: nowrap; }
+  #toast.on { opacity: 1; transform: translate(-50%, 0); }
+  #toast .dots { display: flex; gap: 6px; } #toast .dots i { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,.35); }
+  #toast .dots i.on { background: #fff; }
+
+  #banner { position: absolute; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 200px); transform: translateX(-50%);
+    max-width: min(560px, 88vw); padding: 12px 18px; border-radius: 16px; font-size: 15px; line-height: 1.35; text-align: center;
+    background: rgba(30,30,32,.86); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,.12); }
+
+  /* Nothing playing / paused (ambient) */
+  #ambient { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+    opacity: 0; pointer-events: none; transition: opacity 1s ease; text-align: center; padding: 0 8vw; }
+  #ambient.on { opacity: 1; pointer-events: auto; }
+  #ambient .cover { width: min(42vmin, 380px); aspect-ratio: 1; border-radius: 18px; background: #222 center/cover;
+    box-shadow: 0 30px 80px rgba(0,0,0,.6); animation: breathe 7s ease-in-out infinite; }
+  #ambient .cover.none { display: grid; place-items: center; font-size: 80px; color: rgba(255,255,255,.4); }
+  @keyframes breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.025); } }
+  #ambient .t1 { font-size: 28px; font-weight: 700; max-width: 80vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #ambient .t2 { font-size: 18px; opacity: .65; margin-top: -12px; }
+  #ambient .t3 { font-size: 13px; letter-spacing: .18em; text-transform: uppercase; opacity: .45; }
+  .pill-btn { padding: 14px 26px; border-radius: 999px; font-weight: 600; font-size: 17px; background: #fff; color: #000; }
+  .pill-btn.green { background: #1ed760; color: #000; }
+
+  /* ---------- Full-screen panels: welcome, start, settings ---------- */
+  .panel { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 40px;
+    background: radial-gradient(120% 90% at 50% 0%, #2a1606 0%, #0b0705 45%, #000 100%); }
+  .card { width: min(520px, 100%); text-align: center; margin: auto 0; }
+  .logo { width: 108px; height: 108px; margin: 0 auto 24px; border-radius: 26px; background: url(icons/icon-512.png) center/cover; box-shadow: 0 18px 50px rgba(240,150,40,.25); }
+  .card h1 { font-size: 38px; margin: 0 0 10px; letter-spacing: -.02em; }
+  .card p { font-size: 17px; line-height: 1.45; color: rgba(255,255,255,.72); margin: 0 0 26px; }
+  .card .small { font-size: 14px; color: rgba(255,255,255,.5); margin-top: 18px; }
+  .card .err { color: #ff8a80; font-size: 15px; margin-top: 16px; min-height: 1em; }
+  .steps { text-align: left; margin: 0 auto 26px; display: grid; gap: 14px; max-width: 420px; }
+  .step { display: flex; align-items: center; gap: 14px; font-size: 17px; background: rgba(255,255,255,.06); border-radius: 14px; padding: 12px 14px; }
+  .step b { width: 30px; height: 30px; border-radius: 50%; background: rgba(255,255,255,.14); display: grid; place-items: center; flex: none; font-size: 15px; }
+  .step svg { width: 22px; height: 22px; vertical-align: -5px; fill: #0a84ff; }
+  .linkish { color: rgba(255,255,255,.55); text-decoration: underline; font-size: 15px; }
+  .card.wide { width: min(620px, 100%); }
+  .small-logo { width: 72px; height: 72px; border-radius: 18px; margin-bottom: 16px; }
+  .panel { overflow-y: auto; touch-action: pan-y; align-items: flex-start; }
+  .step a { color: #1ed760; }
+  .step span { line-height: 1.4; }
+  .copyrow { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .copyrow code { background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 8px; font-size: 13px; word-break: break-all; -webkit-user-select: text; user-select: text; }
+  .copybtn { background: rgba(255,255,255,.16); padding: 6px 12px; border-radius: 8px; font-size: 14px; font-weight: 600; }
+  input.cid { width: 100%; max-width: 420px; margin: 0 auto 18px; display: block; padding: 14px 16px; border-radius: 12px; border: 1px solid rgba(255,255,255,.2);
+    background: rgba(255,255,255,.08); color: #fff; font: 16px ui-monospace, Menlo, monospace; text-align: center; -webkit-user-select: text; user-select: text; }
+  @keyframes pulse { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
+
+  #sheet { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45);
+    opacity: 0; pointer-events: none; transition: opacity .25s; }
+  #sheet.on { opacity: 1; pointer-events: auto; }
+  #sheet .box { width: min(460px, 92vw); background: rgba(28,28,30,.94); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px);
+    border-radius: 22px; padding: 22px; border: 1px solid rgba(255,255,255,.1); transform: translateY(14px); transition: transform .25s; }
+  #sheet.on .box { transform: none; }
+  #sheet h2 { margin: 0 0 16px; font-size: 22px; display: flex; justify-content: space-between; align-items: center; }
+  #sheet .x { width: 34px; height: 34px; border-radius: 50%; background: rgba(255,255,255,.1); font-size: 18px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 0; border-top: 1px solid rgba(255,255,255,.08); }
+  .row .lbl { font-size: 17px; } .row .sub { font-size: 13px; color: rgba(255,255,255,.5); margin-top: 3px; }
+  .switch { width: 51px; height: 31px; border-radius: 999px; background: rgba(120,120,128,.32); position: relative; flex: none; transition: background .2s; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; transition: transform .2s; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
+  .switch.on { background: #34c759; } .switch.on::after { transform: translateX(20px); }
+  .seg { display: flex; background: rgba(120,120,128,.24); border-radius: 9px; padding: 2px; flex: none; }
+  .seg button { padding: 7px 12px; border-radius: 7px; font-size: 14px; font-weight: 600; color: rgba(255,255,255,.8); }
+  .seg button.on { background: rgba(255,255,255,.22); color: #fff; }
+  .danger { color: #ff453a; font-size: 17px; padding: 14px 0 4px; width: 100%; text-align: left; border-top: 1px solid rgba(255,255,255,.08); }
+  .foot { font-size: 12px; color: rgba(255,255,255,.35); margin-top: 14px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="stage" class="hidden">
+  <div class="backdrop" id="bd0"></div><div class="backdrop" id="bd1"></div>
+  <div id="dim"></div>
+  <div id="viz"></div>
+  <div id="ambient">
+    <div class="cover"></div>
+    <div class="t1"></div>
+    <div class="t2"></div>
+    <div class="t3"></div>
+    <button class="pill-btn green hidden" id="openSpotify">Open Spotify</button>
+  </div>
+  <div id="ui">
+    <div id="title" class="left"><div class="n"></div><div class="a"></div></div>
+    <button id="more" class="glass" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="19" cy="12" r="2.1"/></svg></button>
+    <div id="controls">
+      <button id="prev" class="glass" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2.2v14H6zM20 5.6v12.8L9.4 12z"/></svg></button>
+      <button id="play" class="glass" aria-label="Play or pause"><svg viewBox="0 0 24 24"><path id="playIcon" d="M7 4.5v15l12.5-7.5z"/></svg></button>
+      <button id="next" class="glass" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M15.8 5H18v14h-2.2zM4 5.6v12.8L14.6 12z"/></svg></button>
+    </div>
+    <div id="toast" class="glass"><span class="name"></span><span class="dots"></span></div>
+    <div id="banner" class="hidden"></div>
+  </div>
+</div>
+
+<!-- Use your own Spotify app (anyone with Premium, no limits) -->
+<div id="ownApp" class="panel hidden"><div class="card wide">
+  <div class="logo small-logo"></div>
+  <h1>Use your own Spotify</h1>
+  <p>Anyone with Spotify Premium can do this once (about 3 minutes, free). After that Orbit runs on your own Spotify, with no limits.</p>
+  <div class="steps">
+    <div class="step"><b>1</b><span>Open the <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify Developer Dashboard</a>, log in with your Spotify account and accept the terms.</span></div>
+    <div class="step"><b>2</b><span>Tap <strong>Create app</strong>. Any name and description (e.g. “Orbit”). Under <strong>Redirect URIs</strong> paste this and tap <strong>Add</strong>:
+      <span class="copyrow"><code id="redirectShow"></code><button class="copybtn" id="copyRedirect">Copy</button></span></span></div>
+    <div class="step"><b>3</b><span>Tick <strong>Web API</strong>, agree to the terms and tap <strong>Save</strong>.</span></div>
+    <div class="step"><b>4</b><span>Open the app's <strong>Settings</strong>, copy the <strong>Client ID</strong> and paste it here:</span></div>
+  </div>
+  <input id="clientIdInput" class="cid" placeholder="Client ID (32 letters and numbers)" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div><button class="pill-btn green" id="saveOwn">Save and connect</button></div>
+  <div class="err" id="ownErr"></div>
+  <button class="linkish hidden" id="ownBack">Back</button>
+</div></div>
+
+<!-- First run: add to Home Screen, then connect Spotify -->
+<div id="welcome" class="panel hidden"><div class="card">
+  <div class="logo"></div>
+  <h1>Orbit</h1>
+  <div id="installSteps">
+    <p>A living display for whatever's playing on Spotify. First, put it on your Home Screen so it opens full screen like an app:</p>
+    <div class="steps">
+      <div class="step"><b>1</b><span>Tap <svg viewBox="0 0 24 24"><path d="M12 2.5l4.2 4.2-1.4 1.4L13 6.3V15h-2V6.3L9.2 8.1 7.8 6.7zM5 10h3v2H6v8h12v-8h-2v-2h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1z"/></svg> Share at the top of Safari</span></div>
+      <div class="step"><b>2</b><span>Choose <strong>Add to Home Screen</strong>, then <strong>Add</strong></span></div>
+      <div class="step"><b>3</b><span>Open <strong>Orbit</strong> from your Home Screen</span></div>
+    </div>
+    <button class="linkish" id="skipInstall">Or keep using it in Safari</button>
+  </div>
+  <div id="connectStep" class="hidden">
+    <p>Connect your Spotify once. Orbit only reads what's playing and sends play, pause and skip.</p>
+    <button class="pill-btn green" id="connect">Connect Spotify</button>
+    <div class="small">You'll only do this once.</div>
+    <div class="small" id="ownNote"></div>
+    <button class="linkish" id="useOwn" style="margin-top:14px">Have Spotify Premium? Use your own Spotify app</button>
+  </div>
+  <div class="err" id="welcomeErr"></div>
+</div></div>
+
+
+<div id="sheet"><div class="box">
+  <h2>Settings <button class="x" id="closeSheet" aria-label="Close">✕</button></h2>
+  <div class="row"><div><div class="lbl">Screen-edge glow</div></div><button class="switch" id="swGlow" aria-label="Edge glow"></button></div>
+  <div class="row"><div><div class="lbl">Record colour</div></div><div class="seg" id="segVinyl"><button data-v="album">Album</button><button data-v="amber">Amber</button><button data-v="black">Black</button><button data-v="picture">Picture</button></div></div>
+  <div class="row"><div><div class="lbl">Messages colours</div></div><div class="seg" id="segChat"><button data-v="0">Classic</button><button data-v="1">Album</button></div></div>
+  <div class="row"><div><div class="lbl">Spotify app</div><div class="sub" id="appSub"></div></div><button class="copybtn" id="changeApp">Use my own</button></div>
+  <button class="danger" id="disconnect">Disconnect Spotify</button>
+  <div class="foot">Swipe left or right to change the visual.</div>
+</div></div>
+
+<video id="keepAwake" playsinline muted loop src="assets/blank.mp4" style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

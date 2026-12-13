@@ -27,7 +27,8 @@ final class SpotifyWeb: ObservableObject {
     private var accessToken: String?
     private var expiry = Date.distantPast
     private var refreshToken: String? {
-        didSet { Keychain.set(refreshToken, for: "spotify.refresh") }
+        // Only touch the Keychain when the token actually changes (each access can prompt for a password).
+        didSet { if refreshToken != oldValue { Keychain.set(refreshToken, for: "spotify.refresh") } }
     }
     private var verifier = ""
     private var state = ""
@@ -36,7 +37,8 @@ final class SpotifyWeb: ObservableObject {
     private var pending: DispatchWorkItem?
 
     private init() {
-        refreshToken = Keychain.get("spotify.refresh")
+        // Up Next is optional: don't open the Keychain at all unless it's been set up.
+        refreshToken = Settings.shared.spotifyClientID.isEmpty ? nil : Keychain.get("spotify.refresh")
         connected = refreshToken != nil && !Settings.shared.spotifyClientID.isEmpty
     }
 

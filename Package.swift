@@ -23,6 +23,8 @@ let package = Package(
                 .linkedFramework("Vision"),
                 .linkedFramework("CoreVideo"),
                 .linkedFramework("CoreText"),
+                .linkedFramework("WebKit"),
+                .linkedFramework("CoreMedia"),
             ]
         )
     ]

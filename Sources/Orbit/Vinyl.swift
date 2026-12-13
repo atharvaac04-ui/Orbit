@@ -804,22 +804,54 @@ struct StageView: View {
     let size: CGSize
     let topInset: CGFloat
     let inFullScreen: Bool
+    /// Extra screens show their own visualizer instead of the main one.
+    var styleOverride: VisualizerStyle? = nil
 
     var body: some View {
+        let style = styleOverride ?? settings.style
+        let s = min(size.width / 1440, size.height / 900)
         ZStack {
-            if settings.style == .vinyl {
+            if style == .vinyl {
                 VinylDeck(size: size)
-            } else if settings.style == .constellation {
+            } else if style == .constellation {
                 ConstellationView(size: size)
-            } else if settings.style == .messages {
+            } else if style == .messages {
                 MessagesView(size: size)
-            } else if settings.style == .ascii {
+            } else if style == .ascii {
                 AsciiArtView(size: size, topInset: topInset)
+            } else if style == .video {
+                VideoAsciiView(size: size, topInset: topInset)
+            } else if styleOverride != nil {
+                // A ring visualizer on an extra screen: centred, with lyrics beside it.
+                HStack(spacing: 50 * s) {
+                    if settings.showLyrics {
+                        KineticLyrics(fontSize: 66 * s, width: 640 * s, height: 580 * s)
+                    }
+                    HeroRing(size: 580 * s, styleOverride: style)
+                }
+                .frame(width: size.width, height: size.height)
             }
-            if settings.edgeGlow && settings.style != .ascii {
+            if settings.edgeGlow && !style.isAsciiFamily {
                 EdgeGlow(size: size, topInset: topInset)
             }
         }
         .frame(width: size.width, height: size.height)
+    }
+}
+
+/// Root view of an extra screen's desktop stage window.
+struct ExtraStageView: View {
+    @ObservedObject var settings = Settings.shared
+    let screenID: Int
+
+    var body: some View {
+        GeometryReader { g in
+            if let style = Displays.extraStyle(forScreenID: screenID) {
+                StageView(size: g.size,
+                          topInset: Displays.screen(withID: screenID).map { Displays.menuBarHeight(of: $0) } ?? 0,
+                          inFullScreen: false, styleOverride: style)
+            }
+        }
+        .ignoresSafeArea()
     }
 }

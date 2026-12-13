@@ -78,6 +78,8 @@ final class WidgetManager {
     private(set) var card: WidgetPanel!
     private(set) var clock: WidgetPanel!
     private(set) var deck: WidgetPanel!
+    /// Desktop stage windows on other screens, each with its own visualizer (Settings → Displays).
+    private var extras: [Int: WidgetPanel] = [:]
     private var cancellables = Set<AnyCancellable>()
     private(set) var hidden = false
     /// Screen asleep or Mac locked: hide the animated windows so nothing renders in the background.
@@ -139,6 +141,7 @@ final class WidgetManager {
         if let d = deck { fitDeck(d) }
         placedOnScreen = Displays.id(of: target)
         avoidDisc()
+        refreshVisibility()                              // the old main screen may now be an extra one
     }
 
     func setUp() {
@@ -165,6 +168,8 @@ final class WidgetManager {
         settings.$showClock.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshVisibility() } }
             .store(in: &cancellables)
         settings.$edgeGlow.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshVisibility() } }
+            .store(in: &cancellables)
+        settings.$screenStyles.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshVisibility() } }
             .store(in: &cancellables)
 
         // Switching to/from the vinyl deck, or moving it, may need widgets nudged out of its way.
@@ -213,6 +218,7 @@ final class WidgetManager {
                 return
             }
             if let d = self.deck { self.fitDeck(d) }
+            self.refreshVisibility()                     // screens plugged in / out: extra screens follow
             for p in [self.hero, self.card, self.clock] {
                 guard let p = p else { continue }
                 if !NSScreen.screens.contains(where: { $0.frame.intersects(p.frame) }) {
@@ -233,6 +239,40 @@ final class WidgetManager {
         show(hero, on && !stageStyle)
         show(card, on && s.showQueue)
         show(clock, on && s.showClock)
+        syncExtraScreens()
+        for p in extras.values { show(p, on) }
+    }
+
+    /// Creates / removes / resizes the stage windows on other screens to match Settings.
+    private func syncExtraScreens() {
+        var wanted: [Int: NSScreen] = [:]
+        for screen in Displays.otherScreens {
+            let id = Displays.id(of: screen)
+            if Displays.extraStyle(forScreenID: id) != nil { wanted[id] = screen }
+        }
+        for (id, p) in extras where wanted[id] == nil {
+            p.orderOut(nil)
+            p.close()
+            extras[id] = nil
+        }
+        for (id, screen) in wanted {
+            let p = extras[id] ?? makeExtra(id)
+            extras[id] = p
+            if p.frame != screen.frame {
+                p.setFrame(screen.frame, display: true)
+                p.contentView?.frame = NSRect(origin: .zero, size: screen.frame.size)
+            }
+        }
+    }
+
+    private func makeExtra(_ id: Int) -> WidgetPanel {
+        let p = WidgetPanel(key: "extra.\(id)")
+        p.clickThrough = true
+        p.apply(locked: true)
+        let host = NSHostingView(rootView: ExtraStageView(screenID: id).environment(\.colorScheme, .dark))
+        host.autoresizingMask = [.width, .height]
+        p.contentView = host
+        return p
     }
 
     private func setResting(_ r: Bool) {
@@ -288,6 +328,11 @@ final class FullscreenWindow: NSWindow {
 final class FullscreenState: ObservableObject {
     @Published var controlsVisible = true
     @Published var wallpaper: NSImage?
+    /// Tab: the visualizer picker, and which tile is highlighted.
+    @Published var picker = false
+    @Published var pickerIndex = 0
+    /// ?: the shortcuts overlay.
+    @Published var help = false
 
     /// Loads the wallpaper of the screen Orbit is opening on, so full screen shows just
     /// your wallpaper + Orbit (no desktop icons, Dock, menu bar or windows).
@@ -372,7 +417,39 @@ final class FullscreenController {
                 self.close()
                 return nil
             }
+            // Number keys 1–9 → visualizers in order.
+            let digits: [UInt16: Int] = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4, 22: 5, 26: 6, 28: 7, 25: 8]
+            let all = VisualizerStyle.allCases
+            let plain = e.modifierFlags.intersection([.command, .control, .option]).isEmpty
+            if self.state.help {                                  // any key closes the shortcuts list
+                self.state.help = false
+                return nil
+            }
+            if self.state.picker {                                // the Tab picker has the keyboard
+                switch e.keyCode {
+                case 123: self.state.pickerIndex = (self.state.pickerIndex + all.count - 1) % all.count
+                case 124: self.state.pickerIndex = (self.state.pickerIndex + 1) % all.count
+                case 36, 76:
+                    Settings.shared.style = all[self.state.pickerIndex]
+                    self.state.picker = false
+                case 53, 48: self.state.picker = false
+                default:
+                    if let i = digits[e.keyCode], i < all.count {
+                        Settings.shared.style = all[i]
+                        self.state.picker = false
+                    }
+                }
+                return nil
+            }
+            if plain, let i = digits[e.keyCode], i < all.count {
+                Settings.shared.style = all[i]
+                return nil
+            }
             switch e.keyCode {
+            case 48:                                                // Tab: visualizer picker
+                self.state.pickerIndex = all.firstIndex(of: Settings.shared.style) ?? 0
+                self.state.picker = true
+            case 44: self.state.help = true                         // ? (or /): shortcuts
             case 53: self.close()                                   // Esc
             case 49: Player.shared.playPause()                      // Space
             case 123: Player.shared.previous()                      // ←
@@ -381,12 +458,14 @@ final class FullscreenController {
             case 8:                                                 // C: colours
                 if Settings.shared.style == .messages {
                     Settings.shared.chatScheme = Settings.shared.chatScheme == 0 ? 1 : 0
-                } else if Settings.shared.style == .ascii {
+                } else if Settings.shared.style == .ascii || Settings.shared.style == .video {
                     break                                           // ASCII Art always uses the cover's own colours
                 } else {
                     Settings.shared.useAlbumColors.toggle()
                 }
             case 37: Settings.shared.showLyrics.toggle()            // L
+            case 4:                                                 // H: show/hide the source music video
+                if Settings.shared.style == .video { Settings.shared.showSourceVideo.toggle() } else { return e }
             case 11: Settings.shared.fullscreenWallpaper.toggle()   // B: wallpaper / blurred cover
             default: return e
             }
@@ -504,6 +583,8 @@ struct FullscreenView: View {
                     MessagesView(size: geo.size)
                 } else if settings.style == .ascii {
                     AsciiArtView(size: geo.size, topInset: 0)
+                } else if settings.style == .video {
+                    VideoAsciiView(size: geo.size, topInset: 0, fullscreen: true)
                 } else {
                     HStack(spacing: 50 * s) {
                         if settings.showLyrics {
@@ -513,8 +594,15 @@ struct FullscreenView: View {
                     }
                 }
 
-                if settings.edgeGlow && settings.style != .ascii {
+                if settings.edgeGlow && settings.style != .ascii && settings.style != .video {
                     EdgeGlow(size: geo.size, topInset: 0)
+                }
+
+                if state.picker {
+                    VisualizerPickerOverlay(state: state, s: s)
+                }
+                if state.help {
+                    ShortcutsOverlay(s: s)
                 }
 
                 VStack {
@@ -529,7 +617,7 @@ struct FullscreenView: View {
                         }
                         if !(settings.style == .vinyl && settings.vinylEdge == 0) { Spacer() }
                     }
-                    .opacity(settings.style == .ascii ? 0 : 1)   // ASCII Art has its own corner labels
+                    .opacity(settings.style == .ascii || settings.style == .video ? 0 : 1)   // ASCII Art has its own corner labels
                     Spacer()
                     controls(s)
                         .opacity(state.controlsVisible ? 1 : 0)
@@ -574,7 +662,7 @@ struct FullscreenView: View {
             }
             .buttonStyle(.plain)
             .font(.system(size: 22 * s, weight: .bold))
-            Text("SPACE play/pause   ←/→ track   V visualizer   C colours   L lyrics   B background   ESC exit")
+            Text("SPACE play/pause   ←/→ track   1–9 or TAB visualizers   C colours   L lyrics   B background   ? shortcuts   ESC exit")
                 .font(.system(size: 10 * s, weight: .semibold)).tracking(1.2 * s)
                 .opacity(0.45)
         }

@@ -38,7 +38,40 @@ for s in 16 32 128 256 512; do
   sips -z $d $d Resources/icon_1024.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Orbit.icns"
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1
+# Sign every build with the same certificate, so macOS remembers Orbit's permissions
+# (Screen Recording, Spotify control) and Keychain access between updates.
+SIGN_ID="Orbit Local Signing"
+ensure_signing_identity() {
+  if security find-certificate -c "$SIGN_ID" >/dev/null 2>&1; then return 0; fi
+  bold "▸ One-time setup: creating Orbit's own signing certificate…"
+  echo "  (macOS may ask for your Mac password once: type it and click Always Allow)"
+  local tmp; tmp="$(mktemp -d)"
+  cat > "$tmp/cert.cnf" <<'CNF'
+[ req ]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[ dn ]
+CN = Orbit Local Signing
+[ ext ]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+CNF
+  /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$tmp/cert.cnf" \
+      -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
+  /usr/bin/openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" -name "$SIGN_ID" \
+      -out "$tmp/orbit.p12" -passout pass:orbit >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
+  security import "$tmp/orbit.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P orbit \
+      -T /usr/bin/codesign >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+if ensure_signing_identity && codesign --force --deep --sign "$SIGN_ID" --identifier com.orbit.visualizer "$APP" >/dev/null 2>&1; then
+  echo "  Signed with \"$SIGN_ID\": macOS will keep Orbit's permissions from now on"
+else
+  codesign --force --deep --sign - "$APP" >/dev/null 2>&1
+  echo "  Signed ad-hoc (the stable certificate didn't work): permissions may need re-granting after updates"
+fi
 
 if [ -w /Applications ]; then DEST="/Applications"; else DEST="$HOME/Applications"; mkdir -p "$DEST"; fi
 

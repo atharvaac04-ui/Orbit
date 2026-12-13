@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let s = Settings.shared
         let p = Player.shared
 
+        // Now playing + transport
         let title: String
         if let t = p.track { title = "\(p.isPlaying ? "▶︎" : "❚❚")  \(t.name) — \(t.artist)" }
         else if !p.spotifyRunning { title = "Spotify isn't running" }
@@ -60,81 +61,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let now = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         now.isEnabled = false
         menu.addItem(now)
-
         menu.addItem(item(p.isPlaying ? "Pause" : "Play", #selector(playPause)))
         menu.addItem(item("Next Track", #selector(nextTrack)))
         menu.addItem(item("Previous Track", #selector(prevTrack)))
         menu.addItem(.separator())
 
-        menu.addItem(item("Full-Screen Mode   ⌃⌥F", #selector(toggleFullscreen)))
-        menu.addItem(item(WidgetManager.shared.hidden ? "Show Widgets   ⌃⌥M" : "Hide Widgets   ⌃⌥M", #selector(toggleHidden)))
-        menu.addItem(item(s.locked ? "Unlock to Move Widgets   ⌃⌥L" : "Lock Widgets   ⌃⌥L", #selector(toggleLock)))
+        // Visualizer
+        menu.addItem(item("Full Screen   ⌃⌥F", #selector(toggleFullscreen)))
+        let viz = NSMenu()
+        for (i, style) in VisualizerStyle.allCases.enumerated() {
+            let it = item("\(style.name)   ⌃⌥\(i + 1)", #selector(pickStyle(_:)))
+            it.tag = style.rawValue
+            it.state = s.style == style ? .on : .off
+            it.image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
+            viz.addItem(it)
+        }
+        menu.addItem(submenu("Visualizer: \(s.style.name)", viz))
 
-        let viz = NSMenuItem(title: "Visualizer", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        for style in VisualizerStyle.allCases {
-            let i = item(style.name, #selector(pickStyle(_:)))
-            i.tag = style.rawValue
-            i.state = s.style == style ? .on : .off
-            sub.addItem(i)
+        // Options for the current visualizer (only what applies to it)
+        let opts = NSMenu()
+        switch s.style {
+        case .messages:
+            opts.addItem(item(s.chatScheme == 0 ? "Use Album Colours" : "Use iMessage Colours", #selector(toggleChatScheme)))
+        case .vinyl:
+            opts.addItem(item(s.vinylEdge == 0 ? "Move Record to Right Edge" : "Move Record to Left Edge", #selector(flipVinyl)))
+            opts.addItem(check("Glow Under Record", s.vinylGlow, #selector(toggleVinylGlow)))
+        case .video:
+            opts.addItem(check("Preview of the Real Video in Full Screen   ⌃⌥H", s.showSourceVideo, #selector(toggleSourceVideo)))
+        case .sunburst, .halo, .dots, .blocks:
+            opts.addItem(check("Lyrics Beside the Ring", s.showLyrics, #selector(toggleLyrics)))
+        default:
+            break
         }
-        viz.submenu = sub
-        menu.addItem(viz)
+        if !s.style.isAsciiFamily {
+            opts.addItem(check("Glow Around the Screen Edges", s.edgeGlow, #selector(toggleEdgeGlow)))
+        }
+        if opts.numberOfItems > 0 { menu.addItem(submenu("\(s.style.name) Options", opts)) }
 
-        if s.style == .messages {
-            let scheme = item(s.chatScheme == 0 ? "Messages: Use Album Colours" : "Messages: Use iMessage Colours",
-                              #selector(toggleChatScheme))
-            menu.addItem(scheme)
-        }
-        if s.style == .vinyl {
-            let side = item(s.vinylEdge == 0 ? "Move Record to Right Edge" : "Move Record to Left Edge", #selector(flipVinyl))
-            menu.addItem(side)
-            let glow = item("Glow Under Record", #selector(toggleVinylGlow))
-            glow.state = s.vinylGlow ? .on : .off
-            menu.addItem(glow)
-        }
-        // Display picker (only when more than one screen is connected)
+        // Widgets
+        let show = NSMenu()
+        show.addItem(check("Now-Playing Card", s.showQueue, #selector(toggleCard)))
+        show.addItem(check("Clock", s.showClock, #selector(toggleClock)))
+        show.addItem(.separator())
+        show.addItem(item(WidgetManager.shared.hidden ? "Show Orbit   ⌃⌥M" : "Hide Orbit   ⌃⌥M", #selector(toggleHidden)))
+        show.addItem(item(s.locked ? "Unlock to Move Widgets   ⌃⌥L" : "Lock Widgets   ⌃⌥L", #selector(toggleLock)))
+        menu.addItem(submenu("Widgets", show))
+
+        // Displays (only with more than one screen)
         if NSScreen.screens.count > 1 {
-            let disp = NSMenuItem(title: "Show On Display", action: nil, keyEquivalent: "")
-            let dsub = NSMenu()
+            let disp = NSMenu()
+            let head = NSMenuItem(title: "Main screen for Orbit", action: nil, keyEquivalent: "")
+            head.isEnabled = false
+            disp.addItem(head)
             let mainItem = item("Main Display", #selector(pickDisplay(_:)))
             mainItem.tag = 0
             mainItem.state = s.displayID == 0 ? .on : .off
-            dsub.addItem(mainItem)
+            disp.addItem(mainItem)
             for screen in NSScreen.screens {
                 let i = item(Displays.name(of: screen), #selector(pickDisplay(_:)))
                 i.tag = Displays.id(of: screen)
                 i.state = s.displayID == i.tag ? .on : .off
-                dsub.addItem(i)
+                disp.addItem(i)
             }
-            disp.submenu = dsub
-            menu.addItem(disp)
+            disp.addItem(.separator())
+            for screen in Displays.otherScreens {
+                let sid = Displays.id(of: screen)
+                let chosen = s.screenStyles[String(sid)] ?? -1
+                let per = NSMenu()
+                let none = item("Nothing", #selector(pickExtraStyle(_:)))
+                none.representedObject = [sid, -1]
+                none.state = chosen < 0 ? .on : .off
+                per.addItem(none)
+                for style in VisualizerStyle.allCases {
+                    let it = item(style.name, #selector(pickExtraStyle(_:)))
+                    it.representedObject = [sid, style.rawValue]
+                    it.state = chosen == style.rawValue ? .on : .off
+                    per.addItem(it)
+                }
+                disp.addItem(submenu("Also on \(Displays.name(of: screen))", per))
+            }
+            menu.addItem(submenu("Displays", disp))
         }
-        if s.style != .ascii {
-            let edge = item("Screen Edge Glow", #selector(toggleEdgeGlow))
-            edge.state = s.edgeGlow ? .on : .off
-            menu.addItem(edge)
-        }
-        let amb = item("Ambient Mode (full screen when idle)", #selector(toggleAmbient))
-        amb.state = s.ambientMode ? .on : .off
-        menu.addItem(amb)
-        let awake = item("Keep Screen On While Music Plays", #selector(toggleKeepAwake))
-        awake.state = s.keepAwake ? .on : .off
-        menu.addItem(awake)
 
-        let lyr = item("Show Lyrics", #selector(toggleLyrics)); lyr.state = s.showLyrics ? .on : .off
-        let card = item("Show Now-Playing Card", #selector(toggleCard)); card.state = s.showQueue ? .on : .off
-        let clk = item("Show Clock", #selector(toggleClock)); clk.state = s.showClock ? .on : .off
-        menu.addItem(lyr); menu.addItem(card); menu.addItem(clk)
+        // Screen behaviour
+        let screen = NSMenu()
+        screen.addItem(check("Ambient Mode (full screen when idle)", s.ambientMode, #selector(toggleAmbient)))
+        screen.addItem(check("Keep Screen On While Music Plays", s.keepAwake, #selector(toggleKeepAwake)))
+        menu.addItem(submenu("Screen", screen))
         menu.addItem(.separator())
 
         if AudioEngine.shared.status != .live {
             menu.addItem(item("Enable Real Audio Reactivity…", #selector(openAudioPermission)))
             menu.addItem(item("Restart Orbit (after allowing audio)", #selector(relaunch)))
         }
+        menu.addItem(item("Keyboard Shortcuts…   ⌃⌥/", #selector(openShortcuts)))
         menu.addItem(item("Settings…", #selector(openSettings), key: ","))
         menu.addItem(.separator())
         menu.addItem(item("Quit Orbit", #selector(quit), key: "q"))
+    }
+
+    private func submenu(_ title: String, _ sub: NSMenu) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        i.submenu = sub
+        return i
+    }
+
+    private func check(_ title: String, _ on: Bool, _ action: Selector) -> NSMenuItem {
+        let i = item(title, action)
+        i.state = on ? .on : .off
+        return i
     }
 
     private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -158,12 +193,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleVinylGlow() { Settings.shared.vinylGlow.toggle() }
     @objc func toggleEdgeGlow() { Settings.shared.edgeGlow.toggle() }
     @objc func toggleKeepAwake() { Settings.shared.keepAwake.toggle() }
+    @objc func toggleSourceVideo() { Settings.shared.showSourceVideo.toggle() }
     @objc func toggleChatScheme() { Settings.shared.chatScheme = Settings.shared.chatScheme == 0 ? 1 : 0 }
     @objc func pickDisplay(_ sender: NSMenuItem) { Settings.shared.displayID = sender.tag }
     @objc func flipVinyl() { Settings.shared.vinylEdge = Settings.shared.vinylEdge == 0 ? 1 : 0 }
     @objc func pickStyle(_ sender: NSMenuItem) {
         Settings.shared.style = VisualizerStyle(rawValue: sender.tag) ?? .sunburst
     }
+    @objc func pickExtraStyle(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [Int], pair.count == 2 else { return }
+        Settings.shared.screenStyles[String(pair[0])] = pair[1]
+    }
+    @objc func openShortcuts() { ShortcutsWindow.show() }
     @objc func openAudioPermission() { AudioEngine.openPermissionSettings() }
     @objc func quit() { NSApp.terminate(nil) }
 
@@ -201,8 +242,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeys.register(kVK_RightArrow) { Player.shared.next() }
         HotKeys.register(kVK_LeftArrow) { Player.shared.previous() }
         HotKeys.register(kVK_ANSI_D) { Displays.cycle() }
-        HotKeys.register(kVK_ANSI_LeftBracket) { Lyrics.shared.nudge(-0.25) }
-        HotKeys.register(kVK_ANSI_RightBracket) { Lyrics.shared.nudge(0.25) }
+        // ⌃⌥1–9: jump straight to a visualizer.
+        let numberKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
+                          kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
+        for (i, key) in numberKeys.enumerated() where i < VisualizerStyle.allCases.count {
+            let style = VisualizerStyle.allCases[i]
+            HotKeys.register(key) { Settings.shared.style = style }
+        }
+        HotKeys.register(kVK_ANSI_Slash) { ShortcutsWindow.show() }
+        HotKeys.register(kVK_ANSI_H) {                       // ⌃⌥H: show/hide the source music video
+            if Settings.shared.style == .video { Settings.shared.showSourceVideo.toggle() }
+        }
+        HotKeys.register(kVK_ANSI_LeftBracket) {
+            if Settings.shared.style == .video { YouTubeVideo.shared.nudge(-0.5) } else { Lyrics.shared.nudge(-0.25) }
+        }
+        HotKeys.register(kVK_ANSI_RightBracket) {
+            if Settings.shared.style == .video { YouTubeVideo.shared.nudge(0.5) } else { Lyrics.shared.nudge(0.25) }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

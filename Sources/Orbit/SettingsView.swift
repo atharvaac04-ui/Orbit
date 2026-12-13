@@ -6,18 +6,21 @@ import Combine
 struct SettingsView: View {
     var body: some View {
         TabView {
+            GeneralSettings()
+                .tabItem { Label("General", systemImage: "gearshape") }
             VisualizerSettings()
                 .tabItem { Label("Visualizers", systemImage: "waveform.circle") }
+            Form { VideoSettingsSection() }
+                .formStyle(.grouped)
+                .tabItem { Label("Music Video", systemImage: "play.rectangle") }
             LyricsSettings()
                 .tabItem { Label("Lyrics", systemImage: "text.quote") }
             DisplaySettings()
-                .tabItem { Label("Display", systemImage: "display.2") }
+                .tabItem { Label("Displays", systemImage: "display.2") }
             SpotifySettings()
                 .tabItem { Label("Spotify", systemImage: "music.note.list") }
-            GeneralSettings()
-                .tabItem { Label("General", systemImage: "gearshape") }
         }
-        .frame(width: 560, height: 660)
+        .frame(width: 600, height: 680)
     }
 }
 
@@ -36,41 +39,71 @@ private struct VisualizerSettings: View {
     @ObservedObject var settings = Settings.shared
 
     var body: some View {
+        let style = settings.style
         Form {
-            Section("Style") {
-                Picker("Visualizer", selection: $settings.style) {
-                    ForEach(VisualizerStyle.allCases) { Text($0.name).tag($0) }
+            Section {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(Array(VisualizerStyle.allCases.enumerated()), id: \.offset) { pair in
+                        tile(pair.element, number: pair.offset + 1)
+                    }
                 }
-                Toggle("Glow travelling around the screen edges", isOn: $settings.edgeGlow)
-                Toggle("Colours from album art", isOn: $settings.useAlbumColors)
-                if !settings.useAlbumColors {
-                    ColorPicker("Custom colour", selection: Binding(
-                        get: { Color(nsColor: settings.customColor) },
-                        set: { settings.customColor = NSColor($0) }), supportsOpacity: false)
-                }
-                valueSlider("Sensitivity", $settings.sensitivity, 0.4...2.0)
+                .padding(.vertical, 4)
+                Text("⌃⌥1–9 picks one from anywhere. In full screen, press 1–9 or Tab.")
+                    .font(.caption).foregroundColor(.secondary)
+            } header: {
+                Text("Visualizer")
             }
 
-            Section("Rings (Sunburst, Halo Wave, Stardust, Pixel Blocks)") {
+            options(for: style)
+
+            if !style.isAsciiFamily {
+                Section("Look") {
+                    Toggle("Glow travelling around the screen edges", isOn: $settings.edgeGlow)
+                    Toggle("Colours from album art", isOn: $settings.useAlbumColors)
+                    if !settings.useAlbumColors {
+                        ColorPicker("Custom colour", selection: Binding(
+                            get: { Color(nsColor: settings.customColor) },
+                            set: { settings.customColor = NSColor($0) }), supportsOpacity: false)
+                    }
+                }
+            }
+            Section("Movement") {
+                valueSlider("Sensitivity to the music", $settings.sensitivity, 0.4...2.0)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func tile(_ st: VisualizerStyle, number: Int) -> some View {
+        let current = st == settings.style
+        return Button { settings.style = st } label: {
+            VStack(spacing: 6) {
+                Image(systemName: st.symbol).font(.title2)
+                Text(st.name).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+                Text("⌃⌥\(number)").font(.caption2.monospaced()).foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 74)
+            .background(RoundedRectangle(cornerRadius: 10)
+                .fill(current ? Color.accentColor.opacity(0.22) : Color.gray.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(current ? Color.accentColor : Color.clear, lineWidth: 1.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Only the options for the visualizer in use.
+    @ViewBuilder
+    private func options(for style: VisualizerStyle) -> some View {
+        switch style {
+        case .sunburst, .halo, .dots, .blocks:
+            Section("\(style.name) options") {
+                Toggle("Lyrics beside the ring", isOn: $settings.showLyrics)
                 Toggle("Spin the cover like a record", isOn: $settings.spinCover)
                 valueSlider("Size", $settings.heroScale, 0.5...1.8)
             }
-
-            Section("Messages") {
-                Picker("Colours", selection: $settings.chatScheme) {
-                    Text("Classic iMessage").tag(0)
-                    Text("From the album").tag(1)
-                }
-                .pickerStyle(.segmented)
-                if settings.style != .messages {
-                    Button("Switch to Messages") { settings.style = .messages }
-                }
-            }
-
-            Section("Vinyl Deck") {
-                if settings.style != .vinyl {
-                    Button("Switch to Vinyl Deck") { settings.style = .vinyl }
-                }
+        case .vinyl:
+            Section("Vinyl Deck options") {
                 Picker("Record side", selection: $settings.vinylEdge) {
                     Text("Left edge").tag(0)
                     Text("Right edge").tag(1)
@@ -83,24 +116,31 @@ private struct VisualizerSettings: View {
                 valueSlider("Record size", $settings.vinylScale, 0.6...1.4)
                 valueSlider("Up / down", $settings.vinylOffsetY, -0.35...0.35)
             }
-
+        case .constellation:
             Section("Constellation") {
-                if settings.style != .constellation {
-                    Button("Switch to Constellation") { settings.style = .constellation }
-                }
                 Text("Words land as stars in time with the song. On fast verses, two or three words share a star. With no lyrics, stars land on the beat.")
                     .font(.caption).foregroundColor(.secondary)
             }
-
-            Section("ASCII Art") {
-                if settings.style != .ascii {
-                    Button("Switch to ASCII Art") { settings.style = .ascii }
+        case .messages:
+            Section("Messages options") {
+                Picker("Colours", selection: $settings.chatScheme) {
+                    Text("Classic iMessage").tag(0)
+                    Text("From the album").tag(1)
                 }
-                Text("The album cover redrawn as live text art across the whole screen. Strokes follow the cover's shapes, a ring of light pulses out on every beat, and the background ripples with the bass. Always uses the cover's own colours; no lyrics or edge glow.")
+                .pickerStyle(.segmented)
+                Text("C switches colours in full screen.").font(.caption).foregroundColor(.secondary)
+            }
+        case .ascii:
+            Section("ASCII Art") {
+                Text("The album cover redrawn as live text art across the whole screen. Strokes follow the cover's shapes, flat areas are shaded with a brightness ramp, and the background ripples with the bass. Always uses the cover's own colours.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+        case .video:
+            Section("Music Video (ASCII)") {
+                Text("Set up the YouTube key, video source and sync in the Music Video tab.")
                     .font(.caption).foregroundColor(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -186,7 +226,7 @@ private struct DisplaySettings: View {
 
     var body: some View {
         Form {
-            Section("Show Orbit on") {
+            Section("Main screen for Orbit") {
                 Picker("Display", selection: $settings.displayID) {
                     Text("Main display").tag(0)
                     ForEach(screens, id: \.id) { s in
@@ -200,6 +240,26 @@ private struct DisplaySettings: View {
                 }
                 Text("Widgets, full screen (⌃⌥F) and ambient mode all use this display. ⌃⌥D jumps to the next one.")
                     .font(.caption).foregroundColor(.secondary)
+            }
+
+            if screens.count > 1 {
+                Section("Other screens") {
+                    ForEach(screens.filter { $0.id != Displays.id(of: Displays.target) }, id: \.id) { scr in
+                        Picker(scr.name, selection: Binding(
+                            get: { settings.screenStyles[String(scr.id)] ?? -1 },
+                            set: { settings.screenStyles[String(scr.id)] = $0 })) {
+                            Text("Nothing").tag(-1)
+                            ForEach(VisualizerStyle.allCases) { Text($0.name).tag($0.rawValue) }
+                        }
+                        if (settings.screenStyles[String(scr.id)] ?? -1) >= 0
+                            && Displays.extraStyle(forScreenID: scr.id) == nil {
+                            Text("That visualizer is already showing on another screen, so this one stays empty. (ASCII Art and Music Video count as one.)")
+                                .font(.caption).foregroundColor(.orange)
+                        }
+                    }
+                    Text("Show a second visualizer on your other screens' desktops, for example Vinyl on the MacBook and Music Video on the monitor. Each visualizer can be on one screen at a time.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
 
             Section("Widgets") {
@@ -231,11 +291,6 @@ private struct DisplaySettings: View {
                 .disabled(!settings.ambientMode)
             }
 
-            Section("Screen") {
-                Toggle("Keep the screen on while music plays", isOn: $settings.keepAwake)
-                Text("While Spotify is playing, your Mac won't dim, turn the display off, start the screen saver or auto-lock. When the music stops, normal sleep comes back after a minute.")
-                    .font(.caption).foregroundColor(.secondary)
-            }
         }
         .formStyle(.grouped)
         .onAppear { refresh() }
@@ -310,6 +365,7 @@ private struct SpotifySettings: View {
 
 private struct GeneralSettings: View {
     @ObservedObject var audio = AudioEngine.shared
+    @ObservedObject var settings = Settings.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -339,16 +395,16 @@ private struct GeneralSettings: View {
                     }))
             }
 
-            Section("Shortcuts") {
-                Text("""
-                ⌃⌥F  full screen          ⌃⌥V  next visualizer
-                ⌃⌥M  show / hide          ⌃⌥L  lock / unlock widgets
-                ⌃⌥D  next display         ⌃⌥P  play / pause
-                ⌃⌥← / →  previous / next track
-                ⌃⌥[ / ]  lyrics earlier / later (this song)
-                """)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundColor(.secondary)
+            Section("Screen") {
+                Toggle("Keep the screen on while music plays", isOn: $settings.keepAwake)
+                Text("While Spotify is playing, your Mac won't dim, turn the display off, start the screen saver or auto-lock. Normal sleep comes back a minute after the music stops.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+
+            Section("Keyboard shortcuts") {
+                Text("⌃⌥F full screen · ⌃⌥1–9 visualizers · ⌃⌥P play/pause · ⌃⌥M hide/show · ⌃⌥/ all shortcuts")
+                    .font(.caption).foregroundColor(.secondary)
+                Button("Show all shortcuts") { ShortcutsWindow.show() }
             }
         }
         .formStyle(.grouped)

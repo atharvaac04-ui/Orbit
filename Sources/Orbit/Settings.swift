@@ -11,6 +11,7 @@ enum VisualizerStyle: Int, CaseIterable, Identifiable {
     case constellation = 5
     case messages = 6
     case ascii = 7
+    case video = 8
 
     var id: Int { rawValue }
     var name: String {
@@ -23,10 +24,29 @@ enum VisualizerStyle: Int, CaseIterable, Identifiable {
         case .constellation: return "Constellation"
         case .messages: return "Messages"
         case .ascii: return "ASCII Art"
+        case .video: return "Music Video (ASCII)"
         }
     }
     /// Styles drawn across the whole screen (in the desktop "stage" window) instead of the hero widget.
-    var isFullScreenStyle: Bool { self == .vinyl || self == .constellation || self == .messages || self == .ascii }
+    var isFullScreenStyle: Bool { self == .vinyl || self == .constellation || self == .messages || self == .ascii || self == .video }
+
+    /// SF Symbol for pickers and menus.
+    var symbol: String {
+        switch self {
+        case .sunburst: return "sun.max"
+        case .halo: return "circle.dashed"
+        case .dots: return "sparkles"
+        case .blocks: return "square.grid.3x3"
+        case .vinyl: return "opticaldisc"
+        case .constellation: return "star"
+        case .messages: return "message"
+        case .ascii: return "textformat.abc"
+        case .video: return "play.rectangle"
+        }
+    }
+
+    /// ASCII Art and Music Video share one engine, so only one screen can show either.
+    var isAsciiFamily: Bool { self == .ascii || self == .video }
 
     var next: VisualizerStyle {
         VisualizerStyle(rawValue: (rawValue + 1) % VisualizerStyle.allCases.count) ?? .sunburst
@@ -69,6 +89,14 @@ final class Settings: ObservableObject {
     @Published var chatScheme: Int { didSet { d.set(chatScheme, forKey: "chatScheme") } }
     /// Display Orbit lives on (CGDirectDisplayID); 0 = the main display.
     @Published var displayID: Int { didSet { d.set(displayID, forKey: "displayID") } }
+    /// YouTube Data API key for the Music Video visualizer (each person uses their own; free).
+    @Published var youtubeKey: String { didSet { d.set(youtubeKey, forKey: "youtubeKey") } }
+    /// Music Video: show the real YouTube video in a small floating window too.
+    @Published var showSourceVideo: Bool { didSet { d.set(showSourceVideo, forKey: "showSourceVideo") } }
+    /// Music Video source: 0 = Brave when installed (blocks ads), 1 = Orbit's built-in player.
+    @Published var videoSource: Int { didSet { d.set(videoSource, forKey: "videoSource") } }
+    /// Extra screens: display ID (as text) → visualizer shown there on the desktop (-1 = nothing).
+    @Published var screenStyles: [String: Int] { didSet { d.set(screenStyles, forKey: "screenStyles") } }
 
     private init() {
         let d = UserDefaults.standard   // local copy: `self` isn't usable until every property is set
@@ -79,7 +107,7 @@ final class Settings: ObservableObject {
             "customColorHex": "#F2E6C9", "backdrop": 0.0, "spinCover": false, "spotifyClientID": "",
             "vinylEdge": 0, "vinylScale": 1.0, "vinylOffsetY": 0.0, "vinylColor": 0, "vinylGlow": false, "edgeGlow": true,
             "ambientMode": false, "ambientMinutes": 2.0, "keepAwake": false, "fullscreenWallpaper": true,
-            "karaoke": false, "chatScheme": 0, "displayID": 0,
+            "karaoke": false, "chatScheme": 0, "displayID": 0, "youtubeKey": "", "showSourceVideo": false, "videoSource": 0,
         ])
         style = VisualizerStyle(rawValue: d.integer(forKey: "style")) ?? .sunburst
         showLyrics = d.bool(forKey: "showLyrics")
@@ -110,6 +138,10 @@ final class Settings: ObservableObject {
         karaoke = d.bool(forKey: "karaoke")
         chatScheme = d.integer(forKey: "chatScheme")
         displayID = d.integer(forKey: "displayID")
+        youtubeKey = d.string(forKey: "youtubeKey") ?? ""
+        showSourceVideo = d.bool(forKey: "showSourceVideo")
+        videoSource = d.integer(forKey: "videoSource")
+        screenStyles = (d.dictionary(forKey: "screenStyles") as? [String: Int]) ?? [:]
     }
 
     var customColor: NSColor {

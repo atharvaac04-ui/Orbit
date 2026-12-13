@@ -21,7 +21,8 @@ import CoreText
 
 enum AsciiGlyphs {
     /// Index 0 is "empty". Order matters: the analysis stores indices into this list.
-    static let chars: [String] = [" ", ".", "-", "|", "/", "\\", "=", "%", "#", "@", "0", "&", "8", "1", "+", "*", ":"]
+    static let chars: [String] = [" ", ".", "-", "|", "/", "\\", "=", "%", "#", "@", "0", "&", "8", "1", "+", "*", ":",
+                                  ",", ";", "_", "(", ")", "<", ">", "^", "v", "~"]
     static let space: UInt8 = 0
     static let dot: UInt8 = 1
     static let dash: UInt8 = 2
@@ -29,6 +30,18 @@ enum AsciiGlyphs {
     static let slash: UInt8 = 4
     static let backslash: UInt8 = 5
     static let equals: UInt8 = 6
+    static let underscore: UInt8 = 19
+    static let leftParen: UInt8 = 20
+    static let rightParen: UInt8 = 21
+    static let less: UInt8 = 22
+    static let greater: UInt8 = 23
+    static let caret: UInt8 = 24
+    static let vee: UInt8 = 25
+    static let tilde: UInt8 = 26
+    /// Brightness ramp for flat areas, light → dense:  : ; - = + * # % @
+    static let ramp: [UInt8] = [16, 18, 2, 6, 14, 15, 8, 7, 9]
+    /// Every edge stroke (corners are picked from these).
+    static let strokes: Set<UInt8> = [2, 3, 4, 5, 19, 20, 21, 26]
     /// Dense characters used for the brightest parts of the cover.
     static let bright: [UInt8] = [7, 8, 9, 10, 11, 12]
     /// Characters used for shimmer and the scramble transition: 0 1 % + * = #
@@ -127,13 +140,19 @@ final class AsciiCover {
         let sal = blur(saliency(image, gc: gc, gr: gr), gc, gr, passes: 2)
 
         // Edge direction → stroke. Screen y points down, so 45° (right & down) is "\".
+        // Edge direction → one of 8 strokes:  - _ ~ \ ) | ( /
         func stroke(_ gx: Float, _ gy: Float) -> UInt8 {
             var a = atan2f(gy, gx) * 180 / .pi + 90
             a = a.truncatingRemainder(dividingBy: 180)
             if a < 0 { a += 180 }
-            if a < 22.5 || a >= 157.5 { return AsciiGlyphs.dash }
-            if a < 67.5 { return AsciiGlyphs.backslash }
-            if a < 112.5 { return AsciiGlyphs.bar }
+            if a < 15 || a >= 165 {
+                return (gy < 0 && (gx * gx + gy * gy).squareRoot() * 60 > 0.9) ? AsciiGlyphs.underscore : AsciiGlyphs.dash
+            }
+            if a < 30 || a >= 150 { return AsciiGlyphs.tilde }
+            if a < 62 { return AsciiGlyphs.backslash }
+            if a < 80 { return AsciiGlyphs.rightParen }
+            if a < 100 { return AsciiGlyphs.bar }
+            if a < 118 { return AsciiGlyphs.leftParen }
             return AsciiGlyphs.slash
         }
         func smoothstep(_ e0: Float, _ e1: Float, _ x: Float) -> Float {
@@ -173,11 +192,31 @@ final class AsciiCover {
                 } else if sm > 0.08 {
                     glyph[k] = stroke(sgx, sgy)
                 } else {
-                    // Flat area: lying strokes for low background (water, ground), upright elsewhere.
-                    glyph[k] = (yN > 0.55 && s < 0.3) ? AsciiGlyphs.dash : AsciiGlyphs.bar
+                    // Flat area: shade with the brightness ramp (lightly dithered so steps don't band).
+                    let r = AsciiGlyphs.ramp
+                    let dither = Float((x * 3 + y * 5) % 4) / 4 - 0.375
+                    let pos = (l.squareRoot() - 0.22) / 0.68 * Float(r.count) + dither
+                    glyph[k] = r[max(0, min(r.count - 1, Int(pos)))]
                 }
             }
         }
+
+        // Corners: where neighbouring strokes meet at an angle, draw < > ^ v.
+        var cornered = glyph
+        if gr > 2 && gc > 2 {
+            for y in 1..<(gr - 1) {
+                for x in 1..<(gc - 1) {
+                    let k = y * gc + x
+                    guard AsciiGlyphs.strokes.contains(glyph[k]) else { continue }
+                    let up = glyph[k - gc], dn = glyph[k + gc], lf = glyph[k - 1], rt = glyph[k + 1]
+                    if up == AsciiGlyphs.slash && dn == AsciiGlyphs.backslash { cornered[k] = AsciiGlyphs.less }
+                    else if up == AsciiGlyphs.backslash && dn == AsciiGlyphs.slash { cornered[k] = AsciiGlyphs.greater }
+                    else if lf == AsciiGlyphs.slash && rt == AsciiGlyphs.backslash { cornered[k] = AsciiGlyphs.caret }
+                    else if lf == AsciiGlyphs.backslash && rt == AsciiGlyphs.slash { cornered[k] = AsciiGlyphs.vee }
+                }
+            }
+        }
+        glyph = cornered
 
         // Brighten while keeping each colour's hue, so dark covers still read on a black screen.
         for k in 0..<n {
@@ -286,11 +325,26 @@ final class AsciiEngine {
     private var lastT: Double = 0
     private var animT: Double = 0
     private var speed: Double = 1
-    private var bassNow: Float = 0
+    private(set) var bassNow: Float = 0
     private var beatsSeen = 0
     private var beatTimes: [Double] = []
-    private var period: Double = 0.55
+    private(set) var period: Double = 0.55
     private var beatIndex = 0
+
+    /// Clock, audio and beats. Safe to call from several renderers in the same frame.
+    /// The music-video visualizer calls this too, so tempo and the HUD work there.
+    func tick(t: Double) {
+        guard t - lastT > 0.004 else { return }
+        let playing = Player.shared.isPlaying
+        let dt = lastT == 0 ? 0 : min(0.1, t - lastT)
+        lastT = t
+        speed += ((playing ? 1 : 0.18) - speed) * min(1, dt * 3)
+        animT += dt * speed
+        let bands = AudioEngine.shared.bands(time: t, playing: playing)
+        bassNow = AudioEngine.bass(bands)
+        BeatDetector.shared.update(bass: bassNow, t: t)
+        trackBeats(t: t, playing: playing)
+    }
 
     /// Fills `out` (RGBA, glyph index in A) for a `(cols+1) × (rows+1)` grid.
     /// Returns the sub-cell camera offset (0…1) for smooth panning in the shader.
@@ -300,17 +354,7 @@ final class AsciiEngine {
         let w = cols + 1, h = rows + 1
         if out.count != w * h * 4 { out = [UInt8](repeating: 0, count: w * h * 4) }
 
-        // Clock, audio, beats (once per frame even if two views draw).
-        if t - lastT > 0.004 {
-            let dt = lastT == 0 ? 0 : min(0.1, t - lastT)
-            lastT = t
-            speed += ((playing ? 1 : 0.18) - speed) * min(1, dt * 3)
-            animT += dt * speed
-            let bands = AudioEngine.shared.bands(time: t, playing: playing)
-            bassNow = AudioEngine.bass(bands)
-            BeatDetector.shared.update(bass: bassNow, t: t)
-            trackBeats(t: t, playing: playing)
-        }
+        tick(t: t)
 
         // Screen size changed → re-analyse at the new size.
         if cols != gridCols || rows != gridRows {
@@ -378,9 +422,9 @@ final class AsciiEngine {
         // Beat-driven values.
         let bd = BeatDetector.shared
         let since = bd.sinceBeat(t)
-        let kick: Float = playing && since < 2 ? Float(exp(-since * 6)) : 0
+        let kick: Float = 0            // beat brightness pulse removed (by request)
         let ph = Float(min(1, since / period))
-        let ringOn: Float = playing && since < period * 1.2 ? 1 : 0
+        let ringOn: Float = 0          // beat light ring removed (by request)
         let ringGain = min(1.2, 0.6 + bd.lastStrength)
         let maxR = (Float(c.gc * c.gc) + Float(c.gr * c.gr) * 3.24).squareRoot()
         let ringR = ph * maxR * 0.9
@@ -517,7 +561,18 @@ private struct AsciiUniforms {
 
 final class AsciiRenderer: NSObject, MTKViewDelegate {
     /// About this many characters across the screen — fine enough to read as the cover.
-    static let columns: Double = 220
+    /// Character width in points. 6.7 pt is what looked right on the MacBook (≈220 columns);
+    /// bigger screens get *more* characters instead of bigger ones, so they keep the same detail.
+    static let cellPoints: Double = 6.7
+    /// Upper limit so very large screens stay smooth.
+    static let maxColumns: Double = 420
+
+    /// Cell width in pixels for a drawable `W` pixels wide on a screen with this backing scale.
+    static func cellPixels(drawableWidth W: Int, scale: CGFloat) -> Int {
+        let byDensity = Int((cellPoints * Double(scale)).rounded())
+        let byCap = Int((Double(W) / maxColumns).rounded(.up))
+        return max(6, byDensity, byCap)
+    }
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -556,7 +611,7 @@ final class AsciiRenderer: NSObject, MTKViewDelegate {
         let W = Int(view.drawableSize.width), H = Int(view.drawableSize.height)
         guard W > 16, H > 16 else { return }
 
-        let cw = max(6, Int((Double(W) / AsciiRenderer.columns).rounded()))
+        let cw = AsciiRenderer.cellPixels(drawableWidth: W, scale: view.window?.backingScaleFactor ?? 2)
         let chh = Int((Double(cw) * Double(AsciiCover.cellAspect)).rounded())
         if atlas == nil || atlasW != cw || atlasH != chh {
             atlas = makeAtlas(cellW: cw, cellH: chh)
@@ -679,13 +734,40 @@ final class AsciiRenderer: NSObject, MTKViewDelegate {
 
 // MARK: - SwiftUI
 
+/// MTKView that re-matches the screen's pixel density whenever it moves between displays
+/// (Retina MacBook ↔ non-Retina external monitor), so text is never drawn at the wrong
+/// resolution and then stretched.
+final class OrbitMetalView: MTKView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        matchBacking()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        matchBacking()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        matchBacking()
+    }
+
+    private func matchBacking() {
+        guard let s = window?.backingScaleFactor, s > 0 else { return }
+        layer?.contentsScale = s
+        let want = CGSize(width: (bounds.width * s).rounded(), height: (bounds.height * s).rounded())
+        if want.width > 0, want.height > 0, drawableSize != want { drawableSize = want }
+    }
+}
+
 struct AsciiMetalView: NSViewRepresentable {
     final class Holder { var renderer: AsciiRenderer? }
 
     func makeCoordinator() -> Holder { Holder() }
 
     func makeNSView(context: Context) -> MTKView {
-        let v = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        let v = OrbitMetalView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         v.colorPixelFormat = .bgra8Unorm
         v.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         v.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
@@ -720,7 +802,7 @@ struct AsciiArtView: View {
 }
 
 /// Small terminal-style corner labels: tempo / bar / beat, the song, and the artist.
-private struct AsciiHUD: View {
+struct AsciiHUD: View {
     @ObservedObject var player = Player.shared
     let size: CGSize
     let topInset: CGFloat

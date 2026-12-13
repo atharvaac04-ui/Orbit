@@ -43,7 +43,7 @@ enum Visualizer {
         let r0 = R + 9 * s
 
         switch style {
-        case .sunburst, .vinyl, .constellation, .messages, .ascii:
+        case .sunburst, .vinyl, .constellation, .messages, .ascii, .video:
             let n = 150
             for i in 0..<n {
                 let a = Double(i) / Double(n) * .pi * 2 - .pi / 2
@@ -141,6 +141,8 @@ struct HeroRing: View {
     @ObservedObject var player = Player.shared
     @ObservedObject var settings = Settings.shared
     let size: CGFloat
+    /// Draw this style instead of the main one (used on extra screens).
+    var styleOverride: VisualizerStyle? = nil
 
     var body: some View {
         TimelineView(.animation(minimumInterval: player.isPlaying ? nil : 1.0 / 24, paused: false)) { ctx in
@@ -155,7 +157,7 @@ struct HeroRing: View {
             }
             let coverD = size * 0.44
             let pal = player.activePalette
-            let style = settings.style
+            let style = styleOverride ?? settings.style
             let spin = settings.spinCover ? Angle.degrees(player.position * 20) : .zero
             ZStack {
                 Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: true) { gc, sz in
